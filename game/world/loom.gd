@@ -65,9 +65,23 @@ var _vein_cache := {}
 var _vein_rev := -1
 
 
-## Shared clock for shader-side fades (the "now" global uniform).
+static var _clock := 0.0
+static var _clock_frame := -1
+static var last_rebuild_usec := 0
+
+
+## Shared game clock for shader-side fades (the "now" global uniform) and
+## double-taps. Advances with frame delta, so Movie Maker recordings fade at
+## the right speed even when frames take longer than real time to render.
 static func now() -> float:
-	return Time.get_ticks_usec() / 1000000.0
+	return _clock
+
+
+static func tick(delta: float) -> void:
+	var f := Engine.get_process_frames()
+	if f != _clock_frame:
+		_clock_frame = f
+		_clock += delta
 
 
 func setup(g: SongGraph, pattern_id: String) -> void:
@@ -214,9 +228,10 @@ func item_world_center(it: Dictionary) -> Vector3:
 # ---------------------------------------------------------------------------
 # Transport
 
-func play() -> void:
+func play(from_step := 0.0) -> void:
+	_pending.clear()
 	if stream:
-		stream.play(0.0)
+		stream.play(clampf(from_step, 0.0, float(length_steps() - 1)))
 
 
 func stop() -> void:
@@ -444,6 +459,7 @@ func rebuild() -> void:
 	var p := pattern()
 	if p == null:
 		return
+	var t0 := Time.get_ticks_usec()
 	events = SongCompiler.flatten(graph, pid)
 	if stream:
 		stream.set_tempo(graph.bpm)
@@ -458,6 +474,7 @@ func rebuild() -> void:
 		_struct_key = key
 		_rebuild_structure(p)
 	_update_grid()
+	last_rebuild_usec = Time.get_ticks_usec() - t0
 
 
 ## Rows the music occupies, so the frame hugs it (x = lowest, y = highest).
@@ -574,7 +591,7 @@ func _rebuild_echoes(p: Pattern) -> void:
 		if p.is_drum():
 			row = row_of(it["y"]) + 1 + Materials.KIT.map(func(k): return k["note"]).find(int(e["p"]))
 		elif e["drum"]:
-			row = row_of(it["y"]) + 1 + Materials.KIT.map(func(k): return k["note"]).find(int(e["p"]))
+			continue # a kit hit isn't a pitch; the ore's veins show the rhythm
 		else:
 			row = row_of(e["p"])
 		if row < 0 or row >= rows():
@@ -584,7 +601,7 @@ func _rebuild_echoes(p: Pattern) -> void:
 		var c := graph.pattern(it["ref"])
 		var col: Color = Materials.INFO[clampi(e["m"], 0, Materials.COUNT - 1)]["glow"]
 		if c:
-			col = col.lerp(c.color, 0.35)
+			col = col.lerp(c.color, 0.55)
 		var center := cell_center(e["s"], row, it["lane"], e["l"])
 		var size := Vector3(maxf(e["l"] * B - 0.06, 0.08), B * 0.42, 0.16)
 		_echo_index["%d|%d|%d" % [tag, int(round(e["s"] * 8.0)), int(e["p"])]] = list.size()
@@ -819,6 +836,7 @@ func show_selection(sel: Dictionary) -> void:
 # Frame update: the Tide, note-on light, rings
 
 func _process(delta: float) -> void:
+	Loom.tick(delta)
 	var p := pattern()
 	if p == null:
 		return
@@ -830,9 +848,13 @@ func _process(delta: float) -> void:
 	var abs_ph := _abs_playhead()
 	if abs_ph >= 0.0 and not _pending.is_empty():
 		var keep: Array = []
+		# More than a quarter second late means the hit belongs to a Tide
+		# that was stopped or jumped; drop it rather than flash out of time.
+		var stale := 0.25 * graph.bpm * 4.0 / 60.0
 		for h in _pending:
 			if h["step"] <= abs_ph + 0.02:
-				_fire(h, p)
+				if abs_ph - h["step"] < stale:
+					_fire(h, p)
 			elif h["step"] - abs_ph > 64.0:
 				pass # stale (transport restarted); drop
 			else:

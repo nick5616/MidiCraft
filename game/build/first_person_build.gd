@@ -34,7 +34,7 @@ func _process(delta: float) -> void:
 	var loom := builder.loom
 	if loom == null:
 		return
-	if not enabled or Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+	if not enabled or not Player.pointer_locked():
 		loom.hide_ghost()
 		return
 	var r := _ray()
@@ -75,7 +75,7 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not enabled or builder.loom == null or Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+	if not enabled or builder.loom == null or not Player.pointer_locked() or not Player.accepts(event):
 		return
 	var loom := builder.loom
 	if event is InputEventMouseButton:

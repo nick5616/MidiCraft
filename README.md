@@ -33,9 +33,9 @@ Press **F1** in game for the full list.
 |---|---|
 | Walk | WASD, Shift to run, Space to jump, double-tap Space to fly (Space up, Ctrl down) |
 | Build | Click to place a note, hold and sweep east to stretch it. Right-click mines. Middle-click picks. Scroll or 1–0 chooses. `[` `]` change lane (stepping past the last lane adds one). |
-| The Tide | **P** plays or stops. `,` `.` change tempo. `-` `=` change phrase length. |
+| The Tide | The world is already playing when you arrive. **P** stops; **P** again calls the Tide from the bar you're looking at (Shift-P jumps it there while it runs). `,` `.` change tempo. `-` `=` change phrase length. |
 | Pattern ore | Shift-drag selects, **C** crafts it into ore. **F** steps inside, Backspace steps out. **R** turns it west (retrograde), **T** flips it (inversion), **Y** forks an independent copy. |
-| Loom view | **Tab**: a snapped orthographic camera on the active lane, the prototype's 2D grid. Click/drag to place, move and resize; double-click ore to enter; WASD pans, wheel zooms, Ctrl-wheel changes hotbar. |
+| Loom view | **Tab**: a snapped orthographic camera on the active lane, the prototype's 2D grid. It opens on whatever you were looking at. Click/drag to place, move and resize; double-click ore to enter; WASD pans, wheel zooms, Ctrl-wheel changes hotbar. |
 | Keeping work | Ctrl-Z / Ctrl-Y undo and redo everything. Ctrl-S saves a snapshot. Ctrl-E exports. |
 | World | N skips ahead in the day (Shift-N holds the time). F2 screenshot. F3 fps. K toggles snap-to-mode. G cycles velocity. |
 | MIDI keyboard | Plays along live; while the Tide runs, notes drop in at the Tide in the active lane. |
@@ -66,7 +66,7 @@ tests/                headless unit tests, an end-to-end smoke test, an audio be
 
 **What you see is what you hear.** Blocks swell and glow on each hit, tinted by scale degree (root gold, stable warm, tension cool). Pattern ore shows its inner melody as veins on its face and as *echoes*: faint blocks at the pitches the ore actually sounds, which light up exactly when they play. The hearthstone pulses on the root. Rings of displaced air rise from every note. The Tide is a wall of light that sweeps east through the Loom.
 
-**The Meadow.** Ionian, golden hour first. The home Loom stands in a ravine so bass lives in the earth and leads in the sky; ravine strata mark octaves. Time of day runs on the world clock (one day is 256 bars, so dawn and dusk land on phrase boundaries). Wind is a shared shader global, so grass, trees and banners lean together. Footsteps land on the beat and pick notes from the mode. Resting by the hearth makes you Attuned.
+**The Meadow.** Ionian, golden hour first. The home Loom stands in a ravine so bass lives in the earth and leads in the sky; ravine strata mark octaves. Time of day runs on the world clock: one day is 512 bars (about 18 minutes at 100 bpm), golden hours linger at half speed and nights pass at double speed. You arrive as the light turns gold, about two minutes before the first sunset. Wind is a shared shader global, so grass, trees and banners lean together. Footsteps land on the beat and pick notes from the mode. Resting by the hearth makes you Attuned.
 
 ## Tests
 
@@ -78,6 +78,17 @@ godot --headless --path . --script res://tests/bench_audio.gd
 ```
 
 The unit tests cover scale-degree math, the compiler and every transform, commands and undo, world-file round trips (including prototype worlds), a **lossless MIDI round trip** of every pattern, and the engine: **exact sample timing over 10 minutes with jittery block sizes**, no drift at a non-integer tempo, tempo changes, live edits mid-loop, clean output from every voice, and loop-exact stems.
+
+**Playtest bot.** `tests/playtest.gd` plays a whole session through the real controls (synthetic mouse-look, clicks and keys; it never grabs your cursor): arrives to the playing world, walks to the Loom, builds and stretches a melody by aiming the crosshair, calls the Tide onto it, edits live, mines and undoes, crafts ore in Loom view, places a transposed copy, turns it, steps inside, undoes, flies along with the Tide. Something is always playing and moving, so the recording is worth watching. It checks that every block lands in the cell you aimed at and measures frame times and hitches, rebuild cost per edit, light-to-sound timing, and how long until you hear an edit.
+
+```sh
+godot --path . --windowed --resolution 1920x1080 -- --capture --playtest
+# record it, with sound (Movie Maker), then make an mp4:
+godot --path . --windowed --resolution 1920x1080 --write-movie playtest.avi --fixed-fps 30 -- --capture --playtest
+ffmpeg -i playtest.avi -c:v libx264 -crf 20 -pix_fmt yuv420p -c:a aac playtest.mp4
+```
+
+The report lands in `user://playtest/report.json`. Latest real-time run on an RTX 3070: 31/31 checks, median frame 6.9 ms, about 6 ms to recompile and redraw per edit, light within 2 ms of sound (median), a live edit heard exactly when the Tide reaches it, and Shift-P plays what you're looking at in about a second. The only stalls over 33 ms are at startup and one of about 160 ms when stepping into or out of ore (likely the GI rebuilding after the jump; hidden by the fade).
 
 Scripted captures for the screenshot test and benchmarks (never touch your saved world):
 

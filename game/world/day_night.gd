@@ -4,14 +4,19 @@ extends Node
 ## Time of day is driven by the world clock in bars, so dawn and dusk land on
 ## phrase boundaries (spec: "Time is tempo").
 
-const DAY_BARS := 256.0 # one in-game day, a multiple of 4-bar phrases
+const DAY_BARS := 512.0 # one in-game day (about 20 min at 100 bpm), a multiple of 4-bar phrases
+const NIGHT_SPEED := 2.0 # nights pass twice as fast
+const GOLDEN_SPEED := 0.5 # the low-sun hours linger
 
 var env: Environment
 var world_env: WorldEnvironment
 var sun: DirectionalLight3D
 var moon: DirectionalLight3D
 var sky_mat: ProceduralSkyMaterial
-var time_of_day := 0.715 # 0 midnight, .25 sunrise, .5 noon, .75 sunset
+# You arrive as the light turns gold: about two minutes of golden hour before
+# the first sunset. 0 midnight, .25 sunrise, .5 noon, .75 sunset.
+const ARRIVE := 0.70
+var time_of_day := ARRIVE
 var frozen := false
 var fog_density := 0.0085
 
@@ -105,7 +110,9 @@ func setup(parent: Node3D) -> void:
 func advance_bars(bars: float) -> void:
 	if frozen:
 		return
-	time_of_day = fposmod(time_of_day + bars / DAY_BARS, 1.0)
+	var e := elevation()
+	var rate := NIGHT_SPEED if e < -0.05 else (GOLDEN_SPEED if e < 0.25 else 1.0)
+	time_of_day = fposmod(time_of_day + bars * rate / DAY_BARS, 1.0)
 	apply()
 
 

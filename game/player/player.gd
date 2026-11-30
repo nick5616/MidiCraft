@@ -10,6 +10,11 @@ const FLY_FAST := 26.0
 const JUMP := 5.4
 const GRAVITY := 16.0
 const MOUSE_SENS := 0.0022
+## The playtest bot drives the game with synthetic input tagged with this
+## device id; while it runs, real mouse and keyboard events are ignored and
+## the OS cursor is never grabbed.
+const BOT_DEVICE := 4242
+static var bot := false
 
 var head: Node3D
 var camera: Camera3D
@@ -40,8 +45,23 @@ func _ready() -> void:
 	camera.near = 0.05
 	camera.far = 1800.0
 	head.add_child(camera)
+	# You hear from where you stand, even while Loom view's camera floats
+	# out in front of the Loom.
+	var ear := AudioListener3D.new()
+	head.add_child(ear)
+	ear.make_current()
 	floor_max_angle = deg_to_rad(50.0)
 	floor_snap_length = 0.4
+
+
+## True when first-person controls should respond (pointer captured, or the bot).
+static func pointer_locked() -> bool:
+	return bot or Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+
+
+## Whether an input event should be acted on (in bot mode, only the bot's).
+static func accepts(event: InputEvent) -> bool:
+	return not bot or event.device == BOT_DEVICE
 
 
 func look_at_point(p: Vector3) -> void:
@@ -67,14 +87,14 @@ func _apply_look() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not controls_enabled:
+	if not controls_enabled or not Player.accepts(event):
 		return
-	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if event is InputEventMouseMotion and Player.pointer_locked():
 		_yaw -= event.relative.x * MOUSE_SENS
 		_pitch = clampf(_pitch - event.relative.y * MOUSE_SENS, -1.55, 1.55)
 		_apply_look()
 	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_SPACE:
-		var now := Time.get_ticks_msec() / 1000.0
+		var now := Loom.now()
 		if now - _last_space < 0.3:
 			flying = not flying
 			velocity.y = 0.0

@@ -18,6 +18,6 @@ void vertex() {
 void fragment() {
 	vec3 a = abs(lp) * 2.0; // 0 center .. 1 faces
 	float edge = smoothstep(0.75, 1.0, max(max(a.x, a.y), a.z));
-	float base = 0.07 + edge * 0.1;
+	float base = 0.045 + edge * 0.07;
 	ALBEDO = COLOR.rgb * (base + glow * (0.8 + edge));
 }

@@ -113,7 +113,9 @@ func _ready() -> void:
 		if not FileAccess.file_exists("user://seen-help"):
 			hud.show_help(true)
 			FileAccess.open("user://seen-help", FileAccess.WRITE)
-		hud.show_toast("Welcome to the Meadow. P calls the Tide. F1 for help.")
+		# The world is already playing when you arrive.
+		home_loom.play()
+		hud.show_toast("Welcome to the Meadow. P stops the Tide; P again calls it from the bar you're looking at. F1 for help.")
 
 
 func _setup_audio_buses() -> void:
@@ -370,7 +372,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMIDI:
 		_on_midi(event)
 		return
-	if event is InputEventMouseButton and event.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not loom_view.active:
+	if not Player.accepts(event):
+		return
+	if event is InputEventMouseButton and event.pressed and not Player.pointer_locked() and not loom_view.active:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		get_viewport().set_input_as_handled()
 		return
@@ -408,10 +412,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_TAB:
 			_toggle_loom_view()
 		KEY_P:
-			if loom.is_playing():
+			# P stops; starting (or Shift-P while running) calls the Tide from
+			# the bar you're looking at, so you hear what you just built now.
+			if loom.is_playing() and not k.shift_pressed:
 				loom.stop()
 			else:
-				loom.play()
+				var bar := _bar_in_view()
+				loom.play(bar * 16)
+				loom_view.follow()
+				hud.show_toast("The Tide rises from bar %d" % (bar + 1))
 		KEY_BACKSPACE:
 			if builder.selection.is_empty():
 				exit_ore()
@@ -454,6 +463,21 @@ func _unhandled_input(event: InputEvent) -> void:
 	get_viewport().set_input_as_handled()
 
 
+## The bar under the crosshair (or at the left of the Loom view).
+func _bar_in_view() -> int:
+	var x := -1
+	if loom_view.active:
+		var half_w := loom_view.zoom * 0.5 * get_viewport().get_visible_rect().size.aspect()
+		x = int((loom_view.center.x - half_w) / Loom.B) + 1
+	elif not fp.hover.is_empty():
+		x = fp.hover["item"]["x"]
+	elif not fp.target.is_empty():
+		x = fp.target["x"]
+	if x < 0:
+		return 0
+	return clampi(x / 16, 0, maxi(0, loom.length_steps() / 16 - 1))
+
+
 func _lane_changed() -> void:
 	if loom_view.active:
 		loom.show_grid(builder.lane, true)
@@ -466,11 +490,18 @@ func _toggle_loom_view() -> void:
 		player.controls_enabled = true
 		fp.enabled = true
 		player.camera.current = true
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		if not Player.bot:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	else:
+		# Open on what you were looking at, not wherever the Tide happens to be.
+		var focus := -1.0
+		if not fp.hover.is_empty():
+			focus = (float(fp.hover["item"]["x"]) + 0.5) * Loom.B
+		elif not fp.target.is_empty():
+			focus = (float(fp.target["x"]) + 0.5) * Loom.B
 		player.controls_enabled = false
 		fp.enabled = false
-		loom_view.enter()
+		loom_view.enter(focus)
 
 
 func _undo() -> void:
@@ -530,6 +561,8 @@ func _is_capture() -> bool:
 func _setup_capture() -> void:
 	get_window().content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
 	player.controls_enabled = false
+	day.time_of_day = 0.715
+	day.apply()
 	_capture_frames = 1
 	for a in OS.get_cmdline_user_args():
 		if a == "--night":
@@ -548,10 +581,23 @@ func _setup_capture() -> void:
 				if it["t"] == "p":
 					ref = it["ref"]
 			enter_ore.call_deferred(ref)
+	var args := OS.get_cmdline_user_args()
+	if args.has("--playtest"):
+		# The playtest bot plays like a person: real controls, real clock,
+		# and arrives to a world that's already playing, like a player does.
+		home_loom.play()
+		day.time_of_day = DayNight.ARRIVE
+		day.apply()
+		Player.bot = true
+		player.controls_enabled = true
+		var bot: Node = load("res://tests/playtest.gd").new()
+		add_child(bot)
+		bot.run.call_deferred(self)
+		return
 	day.frozen = true
-	if OS.get_cmdline_user_args().has("--stress"):
+	if args.has("--stress"):
 		_stress(20000)
-	if not OS.get_cmdline_user_args().has("--silent"):
+	if not args.has("--silent"):
 		home_loom.play()
 	if OS.get_cmdline_user_args().has("--smoke"):
 		var smoke: Node = load("res://tests/smoke.gd").new()

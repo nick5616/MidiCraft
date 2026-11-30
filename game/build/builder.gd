@@ -354,4 +354,6 @@ func resize_pattern(delta_steps: int) -> void:
 static func bars_text(len: int) -> String:
 	if len % 16 == 0:
 		return "%d bar%s" % [len / 16, "" if len == 16 else "s"]
-	return "%d beats" % (len / 4) if len % 4 == 0 else "%d steps" % len
+	if len % 4 == 0:
+		return "%d beat%s" % [len / 4, "" if len == 4 else "s"]
+	return "%d step%s" % [len, "" if len == 1 else "s"]

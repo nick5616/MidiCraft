@@ -179,7 +179,7 @@ func _build_help() -> PanelContainer:
 [b]Walk[/b]  WASD · Shift run · Space jump · double-tap Space to fly (Space up, Ctrl down)
 [b]Build[/b]  click to place a note, hold and sweep east to stretch it · right-click mine
         middle-click pick · scroll or 1–9 to choose · [ ] change lane · K snap to mode · G velocity
-[b]Tide[/b]  P play or stop · , and . tempo · - and = phrase length
+[b]Tide[/b]  P stop, or call it from the bar you're looking at · Shift-P jump it there · , and . tempo · - and = phrase length
 [b]Ore[/b]  Shift-drag to select · C craft into pattern ore · F step inside · Backspace step out
         R turn it west (plays backwards) · T flip it (mirrors intervals) · Y fork a copy
 [b]Loom view[/b]  Tab: snapped 2D grid of the active lane. Click/drag to place, move, resize;
@@ -285,7 +285,7 @@ func _process(delta: float) -> void:
 	if ph >= 0.0:
 		_transport.text = "▶  bar %d.%d   (P to stop)" % [int(ph / 16.0) + 1, int(fmod(ph, 16.0) / 4.0) + 1]
 	else:
-		_transport.text = "■  P to call the Tide"
+		_transport.text = "■  P calls the Tide from here"
 	_crosshair.visible = not loom_view.active
 	_crosshair.queue_redraw()
 	_overlay.queue_redraw()

@@ -26,6 +26,12 @@ var _sel_start := {}
 var _panning := false
 var _last_click := {"t": -1.0, "id": ""}
 var _follow := true
+var bot_mouse := Vector2.ZERO # the playtest bot's cursor
+
+
+## Follow the Tide again (when it's called from somewhere new).
+func follow() -> void:
+	_follow = true
 
 
 func setup(b: Builder) -> void:
@@ -35,13 +41,17 @@ func setup(b: Builder) -> void:
 	add_child(camera)
 
 
-func enter() -> void:
+## focus: the local x (meters) you were looking at in first person. The view
+## opens on it and stays put; without one it follows the Tide.
+func enter(focus := -1.0) -> void:
 	var loom := builder.loom
 	active = true
-	_follow = true
+	_follow = focus < 0.0
 	var h := loom.height()
 	zoom = clampf(h * 0.65, 5.0, 40.0)
 	center = Vector2(minf(loom.length_steps() * Loom.B * 0.5, zoom * 0.9), (loom.home_row() + 0.5) * Loom.B)
+	if focus >= 0.0:
+		center.x = focus
 	_place_camera()
 	camera.current = true
 	loom.show_grid(builder.lane, true)
@@ -111,7 +121,7 @@ func _process(delta: float) -> void:
 			center.x = x + half_w - 2.0
 	_place_camera()
 
-	var mp := get_viewport().get_mouse_position()
+	var mp := bot_mouse if Player.bot else get_viewport().get_mouse_position()
 	var c := _mouse_cell(mp)
 	hover = c if not c.is_empty() and c["inside"] else {}
 	if _selecting and not c.is_empty():
@@ -166,7 +176,7 @@ func _drag_to(c: Dictionary) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not active or builder.loom == null:
+	if not active or builder.loom == null or not Player.accepts(event):
 		return
 	var loom := builder.loom
 	if event is InputEventMouseButton:
@@ -190,7 +200,7 @@ func _unhandled_input(event: InputEvent) -> void:
 							builder.begin_drag(placed, "size", true)
 							_press = {"c": c, "moved": true, "fresh": true}
 					else:
-						var now := Time.get_ticks_msec() / 1000.0
+						var now := Loom.now()
 						if it["t"] == "p" and _last_click["id"] == it["id"] and now - _last_click["t"] < 0.4:
 							_last_click = {"t": -1.0, "id": ""}
 							builder.step_inside.emit(it["ref"])
