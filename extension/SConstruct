@@ -1,0 +1,27 @@
+#!/usr/bin/env python
+# Builds the MIDI Craft audio engine GDExtension into ../bin.
+#
+#   cd extension
+#   python -m SCons platform=windows target=template_debug
+#   python -m SCons platform=windows target=template_release
+
+env = SConscript("godot-cpp/SConstruct")
+
+env.Append(CPPPATH=["src/"])
+sources = Glob("src/*.cpp")
+
+if env["platform"] == "macos":
+    library = env.SharedLibrary(
+        "../bin/libmidicraft.{}.{}.framework/libmidicraft.{}.{}".format(
+            env["platform"], env["target"], env["platform"], env["target"]
+        ),
+        source=sources,
+    )
+else:
+    library = env.SharedLibrary(
+        "../bin/libmidicraft{}{}".format(env["suffix"], env["SHLIBSUFFIX"]),
+        source=sources,
+    )
+
+env.NoCache(library)
+Default(library)

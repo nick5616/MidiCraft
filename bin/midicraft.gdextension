@@ -1,0 +1,14 @@
+[configuration]
+
+entry_symbol = "midicraft_library_init"
+compatibility_minimum = "4.5"
+reloadable = true
+
+[libraries]
+
+windows.debug.x86_64 = "res://bin/libmidicraft.windows.template_debug.x86_64.dll"
+windows.release.x86_64 = "res://bin/libmidicraft.windows.template_release.x86_64.dll"
+linux.debug.x86_64 = "res://bin/libmidicraft.linux.template_debug.x86_64.so"
+linux.release.x86_64 = "res://bin/libmidicraft.linux.template_release.x86_64.so"
+macos.debug = "res://bin/libmidicraft.macos.template_debug.framework"
+macos.release = "res://bin/libmidicraft.macos.template_release.framework"

@@ -1,0 +1,16 @@
+.godot/
+*.import.tmp
+/export/
+# build outputs of the GDExtension
+extension/**/*.obj
+extension/**/*.os
+extension/**/*.o
+extension/.sconsign.dblite
+bin/*.lib
+bin/*.exp
+bin/*.pdb
+bin/*.ilk
+# compiled engine (build with SCons, see README)
+bin/*.dll
+bin/*.so
+bin/*.framework/
