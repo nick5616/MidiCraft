@@ -31,11 +31,13 @@ Without the compiled engine the game still opens, but it's silent and the HUD sa
 
 Music is a graph as much as a cycle. The Sky shows the song as a constellation you fly through: every note is a star, and lines of light are the relations between notes. A star flares when its note sounds and light runs along each line as the music moves from one end to the other. The idea comes from the constellation in me-timelines: a dark sky, several views of the same stars, and line layers you switch on and off. There's no ground, gravity or survival; you fly.
 
+**Everything means something.** Up and paler is higher; bigger and brighter is louder; hue is a note's role in the key; a star keeps an afterglow after it sounds; lines between notes that rub shimmer; each instrument is heard from where its stars are sounding, louder and clearer up close; the sky warms at home and cools under tension. Each mapping follows research on how people match sound and sight (crossmodal correspondences, music-color emotion, roughness, auditory distance cues); the spec's *Meaning* section has the table and sources.
+
 | | |
 |---|---|
-| Views | **1** Phrase spiral (a turn per four bars, so repeats line up on spokes) · **2** Bar helix (a turn per bar, the same beat stacks in a column) · **3** Pitch spiral (circle of fifths around, octaves up) · **4** Night sky (the song once around the horizon, you at the center) · **5** Islands of voices · **6** Timeline. Stars glide between views in the order they play. |
+| Views | **1** Ensemble (each instrument has its own place around you and is heard from there; fly to one to hear it close) · **2** Phrase spiral (a turn per four bars, so repeats line up on spokes) · **3** Bar helix (a turn per bar, the same beat stacks in a column) · **4** Pitch spiral (circle of fifths around, octaves up) · **5** Night sky (the song once around the horizon, you at the center) · **6** Timeline. Stars glide between views in the order they play. |
 | Lines | **Z** melody threads · **X** chords · **C** echoes (a note to its return in a later phrase) · **V** same note (the next time that pitch sounds in any voice) |
-| Look | **B** color by voice, pitch (circle of fifths) or time · **N** draw the song as it plays · **K** drums on/off · **H** hide the key list |
+| Look | **L** what everything means · **B** colors: by feeling (gold home, coral settled, blue tension, violet outside the key), by instrument, or by time · **N** draw the song as it plays · **K** drums on/off · **H** hide the key list · aim at a star to read it (note, instrument, bar and beat, loudness, its role in the key) |
 | Fly | Mouse to look, WASD, Space/Ctrl up and down, Shift fast. **F** follows the music. **P** play/stop, `,` `.` skip four bars. |
 | Elsewhere | **M** goes to the Meadow's Ring (and back). Drop a `.mid` on the window to see and hear another song. |
 

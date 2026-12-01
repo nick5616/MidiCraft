@@ -36,7 +36,9 @@ vec3 star_pos(int i, float t) {
 void vertex() {
 	int ia = int(VERTEX.x + 0.5);
 	int ib = int(VERTEX.y + 0.5);
-	float f = VERTEX.z;
+	// "along" carries +2 when the two notes rub (a second, tritone or seventh).
+	float rub = VERTEX.z > 1.5 ? 1.0 : 0.0;
+	float f = VERTEX.z - 2.0 * rub;
 	vec4 na = texelFetch(note_tex, cell(ia), 0);
 	vec4 nb = texelFetch(note_tex, cell(ib), 0);
 	vec3 pa = star_pos(ia, na.r / loop_len);
@@ -56,7 +58,11 @@ void vertex() {
 		}
 	}
 	v_col = tint.a > 0.0 ? tint.rgb : mix(texelFetch(col_tex, cell(ia), 0).rgb, texelFetch(col_tex, cell(ib), 0).rgb, f);
-	v_light = shown * opacity * (0.035 + 1.1 * glow);
+	// Agreeing notes are joined by a warm, steady line; rubbing notes by a
+	// cooler one that shimmers, as close tones beat against each other.
+	v_col = mix(v_col, v_col * vec3(0.7, 0.85, 1.25), rub * 0.6);
+	float beat = rub > 0.5 ? 0.55 + 0.45 * sin(TIME * 21.0 + f * 30.0 + float(ia) * 1.7) : 1.0;
+	v_light = shown * opacity * beat * (0.035 + 1.1 * glow);
 	VERTEX = p;
 }
 
