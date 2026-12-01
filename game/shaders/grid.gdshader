@@ -1,4 +1,4 @@
-// Loom view backdrop: rows, in-scale stripes, the home row and bar lines.
+// Ring view backdrop: rows, in-scale stripes, the home row and bar lines.
 shader_type spatial;
 render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, shadows_disabled;
 
@@ -11,7 +11,7 @@ uniform float opacity = 1.0;
 varying vec2 lp;
 
 void vertex() {
-	lp = (VERTEX.xy + 0.5) * cells; // cells across the quad
+	lp = UV * cells; // u: steps sunwise, v: rows up
 }
 
 void fragment() {

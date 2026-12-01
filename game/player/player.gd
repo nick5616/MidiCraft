@@ -45,8 +45,8 @@ func _ready() -> void:
 	camera.near = 0.05
 	camera.far = 1800.0
 	head.add_child(camera)
-	# You hear from where you stand, even while Loom view's camera floats
-	# out in front of the Loom.
+	# You hear from where you stand, even while Ring view's camera floats
+	# out in front of the Ring.
 	var ear := AudioListener3D.new()
 	head.add_child(ear)
 	ear.make_current()
@@ -94,7 +94,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		_pitch = clampf(_pitch - event.relative.y * MOUSE_SENS, -1.55, 1.55)
 		_apply_look()
 	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_SPACE:
-		var now := Loom.now()
+		var now := Ring.now()
 		if now - _last_space < 0.3:
 			flying = not flying
 			velocity.y = 0.0

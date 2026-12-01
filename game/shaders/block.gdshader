@@ -1,4 +1,4 @@
-// Note blocks and ore. One MultiMesh draws every block in a Loom.
+// Note blocks and ore. One MultiMesh draws every block in a Ring.
 // INSTANCE_CUSTOM: r = texture layer, g = time of the last note-on (the shader
 // fades the pulse, so a hit is one buffer write), b = degree
 // role (0 root, 1 stable, 2 tension, 3 chromatic) / 4, a = velocity 0..1.
@@ -56,7 +56,10 @@ void fragment() {
 		uv = lpos.xy;
 		half_size = lsize.xy * 0.5;
 	}
-	uv = (uv + half_size) / block_size;
+	// Segments are curved-ring pieces of varying width: a whole number of
+	// tiles across each, block_size tall.
+	vec2 tiles = max(vec2(1.0), round(half_size * 2.0 / block_size));
+	uv = (uv + half_size) / (half_size * 2.0) * tiles;
 	uv.y = -uv.y;
 	vec4 t = texture(blocks, vec3(uv, float(layer)));
 	vec3 albedo = t.rgb;

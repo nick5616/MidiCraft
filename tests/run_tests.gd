@@ -21,6 +21,7 @@ func _initialize() -> void:
 		"test_prototype_world_loads",
 		"test_midi_round_trip_lossless",
 		"test_midi_header",
+		"test_midi_import_rings_of_phrases",
 		"test_engine_exact_timing_any_block_size",
 		"test_engine_tempo_change_no_drift",
 		"test_engine_live_swap_keeps_time",
@@ -212,6 +213,31 @@ func test_midi_round_trip_lossless() -> void:
 			if n["pitch"] == 36 and n["ch"] == 9:
 				drum_ch = true
 	check(drum_ch, "kick on channel 10")
+
+
+## A MIDI file comes in as a ring of four-bar phrase ore, one lane per
+## channel, and plays back the same notes; repeated phrases share one ore.
+func test_midi_import_rings_of_phrases() -> void:
+	var g := SongGraph.demo()
+	var m := MidiReader.parse(MidiWriter.write(g, g.root_id))
+	var res := MidiImport.build(m, "Demo")
+	check(res["ok"], "imports")
+	var ig: SongGraph = res["graph"]
+	var root := ig.root_pattern()
+	check(root.length == 128 and root.length % MidiImport.PHRASE == 0, "loop is whole phrases (%d)" % root.length)
+	check(absf(ig.bpm - g.bpm) < 0.5, "tempo")
+	var key := func(e): return [int(round(e["s"])), int(e["p"]), int(e["v"]), int(round(e["l"])), e["drum"]]
+	var want: Array = SongCompiler.flatten(g, g.root_id).map(key)
+	var got: Array = SongCompiler.flatten(ig, ig.root_id).map(key)
+	want.sort()
+	got.sort()
+	check(got == want, "same notes after import (%d vs %d)" % [got.size(), want.size()])
+	var drum_ore := {}
+	for it in root.items:
+		if ig.pattern(it["ref"]).is_drum():
+			drum_ore[it["ref"]] = true
+	check(drum_ore.size() == 1, "the repeated drum phrase is one ore placed twice (%d)" % drum_ore.size())
+	check(MidiImport.kit_row(38) == 2 and MidiImport.kit_row(42) == 6, "GM drums map onto the kit")
 
 
 func test_midi_header() -> void:

@@ -1,4 +1,4 @@
-// Echoes: the notes inside an ore, projected into the Loom where they sound.
+// Echoes: the notes inside an ore, projected into the Ring where they sound.
 // INSTANCE_CUSTOM.r = time of the last note-on, g = its strength.
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_back, shadows_disabled;

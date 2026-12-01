@@ -1,23 +1,37 @@
-class_name Loom
+class_name Ring
 extends Node3D
-## A Loom is the prototype's grid stood up in the world: east is time (one
-## block per 16th note), height is pitch (one block per semitone), and each
-## north-south lane is a voice that exports as its own MIDI track.
+## A Ring is a loop stood up around you. Time runs sunwise around a circle
+## (the loop starts at the north gate), height is pitch (one block per
+## semitone), and each lane is another ring further out that exports as its
+## own MIDI track. You stand on the dais at the center, by the hearth, so
+## everything you've made is one turn of the head away, every note is the
+## same distance from you, and the Tide comes back to you every loop.
 ##
-## Local space: x = step * B, y = row * B, z = -lane * LANE. The Loom owns one
-## SongStream (one 3D emitter per frame), draws every block with a single
-## MultiMesh, and plays the Tide and the note-on light show.
+## Local space: angle = step / length * TAU, sunwise from -Z (north);
+## radius = radius0() + lane * LANE; y = row * B. The Ring owns one SongStream
+## (its emitter rides the Tide around you), draws every block with one
+## MultiMesh (one curved segment per step), and plays the Tide and the light
+## show.
 
 signal note_hit(hit: Dictionary)
 
 const B := 0.5
 const LANE := 1.0
 const BLOCK_DEPTH := 0.42
+const ARC := 0.6 # meters of ring per step on the innermost lane
+const R_MIN := 3.6
+const R_MAX := 14.0
+const DAIS := 2.3 # radius of the stone you stand on
+const TIDE_W := 2.0
+## A ring is never shorter than this many steps around: shorter loops repeat
+## round it, one copy after another, and the Tide passes through each in turn.
+const MIN_RING_STEPS := 64
+const SEG := 0.6 # longest curved block segment, in meters
 const LANE_COLORS := [Color("c8553d"), Color("3f7cac"), Color("e0a83b"), Color("5b8c5a"), Color("8e6bb8"), Color("d07aa0"), Color("4fb3b3"), Color("b07a3f")]
 const ORE_TIER_NAMES := ["Copper", "Iron", "Silver", "Gold", "Starmetal"]
 
 static var _block_shader: Shader = preload("res://game/shaders/block.gdshader")
-static var _ring_shader: Shader = preload("res://game/shaders/ring.gdshader")
+static var _ripple_shader: Shader = preload("res://game/shaders/ripple.gdshader")
 static var _tide_shader: Shader = preload("res://game/shaders/tide.gdshader")
 static var _ghost_shader: Shader = preload("res://game/shaders/ghost.gdshader")
 static var _grid_shader: Shader = preload("res://game/shaders/grid.gdshader")
@@ -28,29 +42,41 @@ var pid := ""
 var stream: AudioStream # SongStream from the GDExtension
 var audio: AudioStreamPlayer3D
 var events: Array = []
+## Ring view draws only this lane (-1: all of them).
+var solo_lane := -1
 
 var _mm: MultiMesh
+var _tag_inst: Array = [] # item index -> PackedInt32Array of its block segments
 var _veins: MultiMesh
 var _echoes: MultiMesh
-var _echo_index := {}
+var _echo_index := {} # "tag|step*8|pitch" -> PackedInt32Array of echo segments
 
 var _item_count := 0
 var _hearth_index := -1
 var _pending: Array = [] # note-ons waiting for their moment
 var _structure: Node3D
+var _dais: Node3D
+var _dais_key := ""
 var _labels: Node3D
 var _struct_key := ""
 var _tide: MeshInstance3D
 var _tide_mat: ShaderMaterial
 var _tide_light: OmniLight3D
 var _tide_dust: GPUParticles3D
-var _rings: Array[MeshInstance3D] = []
-var _ring_life := PackedFloat32Array()
-var _ring_next := 0
-var _ghost: MeshInstance3D
-var _selection: MeshInstance3D
+var _hand: MeshInstance3D
+var _hand_mat: StandardMaterial3D
+var _ripples: Array[MeshInstance3D] = []
+var _ripple_life := PackedFloat32Array()
+var _ripple_next := 0
+var _ghost_mm: MultiMesh
+var _ghost: MultiMeshInstance3D
+var _ghost_mat: ShaderMaterial
+var _ghost_key := ""
+var _sel_mm: MultiMesh
+var _selection: MultiMeshInstance3D
 var _grid: MeshInstance3D
 var _grid_mat: ShaderMaterial
+var _grid_key := ""
 var _banners: Array[ShaderMaterial] = []
 var _banner_glow := PackedFloat32Array()
 var _lanes_cache := 1
@@ -100,6 +126,8 @@ func set_pattern(pattern_id: String) -> void:
 	stop()
 	pid = pattern_id
 	_struct_key = ""
+	_grid_key = ""
+	_ghost_key = ""
 	rebuild()
 	if was:
 		play()
@@ -110,7 +138,7 @@ func pattern() -> Pattern:
 
 
 # ---------------------------------------------------------------------------
-# Geometry helpers
+# Geometry: steps around, rows up, lanes out
 
 func length_steps() -> int:
 	var p := pattern()
@@ -134,6 +162,76 @@ func lane_count() -> int:
 		_lanes_rev = graph.revision
 		_lanes_pid = pid
 	return _lanes_cache
+
+
+## Radius of the innermost lane for a ring of this many steps. Longer loops
+## make wider rings so a step stays about the same size.
+static func radius_for(steps: int) -> float:
+	return clampf(steps * ARC / TAU, R_MIN, R_MAX)
+
+
+## How many times a loop of this length goes round its ring (short loops tile
+## it, so a one-bar loop is four bars of ring playing the same bar).
+static func reps_for(loop_steps: int) -> int:
+	return maxi(1, ceili(float(MIN_RING_STEPS) / maxi(loop_steps, 1)))
+
+
+static func ring_steps_for(loop_steps: int) -> int:
+	return loop_steps * reps_for(loop_steps)
+
+
+func reps() -> int:
+	return reps_for(length_steps())
+
+
+## Steps all the way round: the loop times its repeats.
+func ring_steps() -> int:
+	return ring_steps_for(length_steps())
+
+
+func radius0() -> float:
+	return radius_for(ring_steps())
+
+
+func lane_r(lane: int) -> float:
+	return radius0() + lane * LANE
+
+
+func outer_r() -> float:
+	return lane_r(lane_count() - 1)
+
+
+## Meters of ring one step takes at a radius.
+func step_arc(r: float) -> float:
+	return r * TAU / float(ring_steps())
+
+
+## Angle of a step round the ring (steps past the loop's end land on its
+## repeats).
+func angle(step: float) -> float:
+	return step / float(ring_steps()) * TAU
+
+
+## Facing out from the center at an angle: x runs sunwise, z points back in.
+static func basis_at(theta: float) -> Basis:
+	return Basis(Vector3.UP, -theta)
+
+
+static func radial(theta: float) -> Vector3:
+	return Vector3(sin(theta), 0.0, -cos(theta))
+
+
+func point(step: float, y: float, r: float) -> Vector3:
+	return radial(angle(step)) * r + Vector3(0, y, 0)
+
+
+## A box that spans [x0, x0 + len) steps of ring at radius r, as the chord
+## between its ends.
+func arc_box(x0: float, len: float, y: float, r: float, size_y: float, depth: float) -> Transform3D:
+	var half := angle(len) * 0.5
+	var mid := angle(x0) + half
+	var chord := 2.0 * r * sin(absf(half))
+	return Transform3D(basis_at(mid) * Basis.from_scale(Vector3(maxf(chord, 0.001), size_y, depth)), radial(mid) * (r * cos(half)) + Vector3(0, y, 0))
 
 
 ## O(1) lookup of the item covering a cell (y is a pitch, or a kit row).
@@ -180,35 +278,52 @@ func height() -> float:
 	return rows() * B
 
 
+## Where you stand: the top of the dais, level with the home row.
+func floor_y() -> float:
+	return home_row() * B
+
+
 func cell_center(x: float, row: int, lane: int, len := 1.0) -> Vector3:
-	return Vector3((x + len * 0.5) * B, (row + 0.5) * B, -lane * LANE)
+	return point(x + len * 0.5, (row + 0.5) * B, lane_r(lane))
 
 
-func lane_z(lane: int) -> float:
-	return -lane * LANE
-
-
-## Intersects a world-space ray with a lane's plane.
+## Intersects a world-space ray with a lane's cylinder. From inside the Ring
+## (where you stand) that's the wall in front of you; from outside, the near
+## wall.
 func ray_cell(from: Vector3, dir: Vector3, lane: int) -> Dictionary:
 	var inv := global_transform.affine_inverse()
 	var o := inv * from
 	var d := inv.basis * dir
-	if absf(d.z) < 1e-6:
+	var r := lane_r(lane)
+	var a := d.x * d.x + d.z * d.z
+	if a < 1e-8:
 		return {}
-	var t := (lane_z(lane) - o.z) / d.z
+	var b := 2.0 * (o.x * d.x + o.z * d.z)
+	var c := o.x * o.x + o.z * o.z - r * r
+	var disc := b * b - 4.0 * a * c
+	if disc < 0.0:
+		return {}
+	var sq := sqrt(disc)
+	var t := (-b - sq) / (2.0 * a)
+	if t < 0.0:
+		t = (-b + sq) / (2.0 * a)
 	if t < 0.0:
 		return {}
 	var p := o + d * t
-	var x := floori(p.x / B)
+	var L := length_steps()
+	var RS := ring_steps()
+	var th := fposmod(atan2(p.x, -p.z), TAU)
+	var xv := clampi(floori(th / TAU * RS), 0, RS - 1)
 	var row := floori(p.y / B)
-	return {"x": x, "row": row, "lane": lane, "t": t, "local": p,
-		"inside": x >= 0 and x < length_steps() and row >= 0 and row < rows()}
+	return {"x": xv % L, "copy": xv / L, "row": row, "lane": lane, "t": t, "local": p, "inside": row >= 0 and row < rows()}
 
 
 ## Nearest existing item along a ray, across all lanes.
 func pick(from: Vector3, dir: Vector3, max_dist := 1e9) -> Dictionary:
 	var best := {}
 	for lane in lane_count():
+		if solo_lane >= 0 and lane != solo_lane:
+			continue
 		var c := ray_cell(from, dir, lane)
 		if c.is_empty() or not c["inside"] or c["t"] > max_dist:
 			continue
@@ -223,6 +338,12 @@ func pick(from: Vector3, dir: Vector3, max_dist := 1e9) -> Dictionary:
 
 func item_world_center(it: Dictionary) -> Vector3:
 	return to_global(cell_center(it["x"], row_of(it["y"]), it["lane"], graph.item_len(it)))
+
+
+## Signed shortest distance in steps from a to b around the ring.
+func step_delta(a: float, b: float) -> float:
+	var L := float(ring_steps())
+	return fposmod(b - a + L * 0.5, L) - L * 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +374,13 @@ func playhead() -> float:
 	if abs_step < 0.0:
 		return -1.0
 	return fposmod(abs_step, float(length_steps()))
+
+
+## Where the Tide is round the ring, in ring steps (it passes through each
+## repeat of a short loop in turn). -1 when stopped.
+func tide_step() -> float:
+	var a := _abs_playhead()
+	return fposmod(a, float(ring_steps())) if a >= 0.0 else -1.0
 
 
 func _abs_playhead() -> float:
@@ -293,7 +421,8 @@ func _build_nodes() -> void:
 	audio.max_distance = 260.0
 	audio.attenuation_filter_cutoff_hz = 7000.0
 	audio.attenuation_filter_db = -14.0
-	audio.panning_strength = 0.6
+	# The music rides the Tide around you, gently: you can hear where it is.
+	audio.panning_strength = 0.35
 	add_child(audio)
 	if stream:
 		audio.play()
@@ -307,6 +436,7 @@ func _build_nodes() -> void:
 	_mm.use_colors = true
 	_mm.use_custom_data = true
 	var box := BoxMesh.new()
+	box.size = Vector3.ONE
 	box.material = mat
 	_mm.mesh = box
 	var mmi := MultiMeshInstance3D.new()
@@ -348,7 +478,7 @@ func _build_nodes() -> void:
 	_labels.name = "Labels"
 	add_child(_labels)
 
-	# The Tide
+	# The Tide: a band of light sweeping sunwise round the wall...
 	_tide_mat = ShaderMaterial.new()
 	_tide_mat.shader = _tide_shader
 	_tide = MeshInstance3D.new()
@@ -366,11 +496,26 @@ func _build_nodes() -> void:
 	add_child(_tide_light)
 	_tide_dust = _make_dust()
 	add_child(_tide_dust)
+	# ...and a hand of light on the dais at your feet that points at it.
+	_hand_mat = StandardMaterial3D.new()
+	_hand_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_hand_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_hand_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_hand_mat.albedo_color = Color(1.0, 0.8, 0.45)
+	var hb := BoxMesh.new()
+	hb.size = Vector3(0.07, 0.02, DAIS - 0.55)
+	hb.material = _hand_mat
+	_hand = MeshInstance3D.new()
+	_hand.name = "Hand"
+	_hand.mesh = hb
+	_hand.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_hand.visible = false
+	add_child(_hand)
 
-	# Rings of displaced air
+	# Ripples of displaced air
 	var quad := QuadMesh.new()
 	var rmat := ShaderMaterial.new()
-	rmat.shader = _ring_shader
+	rmat.shader = _ripple_shader
 	quad.material = rmat
 	for i in 48:
 		var r := MeshInstance3D.new()
@@ -378,16 +523,21 @@ func _build_nodes() -> void:
 		r.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		r.visible = false
 		add_child(r)
-		_rings.append(r)
-	_ring_life.resize(_rings.size())
-	_ring_life.fill(1.0)
+		_ripples.append(r)
+	_ripple_life.resize(_ripples.size())
+	_ripple_life.fill(1.0)
 
-	# Build preview and selection boxes
-	var gmat := ShaderMaterial.new()
-	gmat.shader = _ghost_shader
-	_ghost = MeshInstance3D.new()
-	_ghost.mesh = BoxMesh.new()
-	_ghost.material_override = gmat
+	# Build preview and selection: one curved segment per step.
+	_ghost_mat = ShaderMaterial.new()
+	_ghost_mat.shader = _ghost_shader
+	var gbox := BoxMesh.new()
+	gbox.material = _ghost_mat
+	_ghost_mm = MultiMesh.new()
+	_ghost_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_ghost_mm.mesh = gbox
+	_ghost = MultiMeshInstance3D.new()
+	_ghost.name = "Ghost"
+	_ghost.multimesh = _ghost_mm
 	_ghost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_ghost.visible = false
 	add_child(_ghost)
@@ -395,18 +545,22 @@ func _build_nodes() -> void:
 	smat.shader = _ghost_shader
 	smat.set_shader_parameter("color", Color(0.6, 0.85, 1.0))
 	smat.set_shader_parameter("strength", 0.25)
-	_selection = MeshInstance3D.new()
-	_selection.mesh = BoxMesh.new()
-	_selection.material_override = smat
+	var sbox := BoxMesh.new()
+	sbox.material = smat
+	_sel_mm = MultiMesh.new()
+	_sel_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_sel_mm.mesh = sbox
+	_selection = MultiMeshInstance3D.new()
+	_selection.name = "Selection"
+	_selection.multimesh = _sel_mm
 	_selection.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_selection.visible = false
 	add_child(_selection)
 
-	# Loom view backdrop
+	# Ring view backdrop: a cylinder of grid behind the active lane.
 	_grid_mat = ShaderMaterial.new()
 	_grid_mat.shader = _grid_shader
 	_grid = MeshInstance3D.new()
-	_grid.mesh = QuadMesh.new()
 	_grid.material_override = _grid_mat
 	_grid.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_grid.visible = false
@@ -418,6 +572,7 @@ func _make_dust() -> GPUParticles3D:
 	p.amount = 120
 	p.lifetime = 2.5
 	p.emitting = false
+	p.local_coords = false
 	var pm := ParticleProcessMaterial.new()
 	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
 	pm.emission_box_extents = Vector3(0.3, 4, 2)
@@ -454,6 +609,24 @@ func _on_settings_changed() -> void:
 	_update_grid()
 
 
+## Ring view shows one lane at a time; -1 shows them all again.
+func set_solo(lane: int) -> void:
+	if lane == solo_lane:
+		return
+	solo_lane = lane
+	var p := pattern()
+	if p == null:
+		return
+	_rebuild_blocks(p)
+	_rebuild_veins(p)
+	_rebuild_echoes(p)
+	_rebuild_labels(p)
+	if _dais:
+		_dais.visible = lane < 0
+	if _structure:
+		_structure.visible = lane < 0
+
+
 ## Recompiles the song and redraws every block.
 func rebuild() -> void:
 	var p := pattern()
@@ -473,6 +646,10 @@ func rebuild() -> void:
 	if key != _struct_key:
 		_struct_key = key
 		_rebuild_structure(p)
+	var dk := "%d|%s" % [home_row(), p.kind]
+	if dk != _dais_key:
+		_dais_key = dk
+		_rebuild_dais()
 	_update_grid()
 	last_rebuild_usec = Time.get_ticks_usec() - t0
 
@@ -488,35 +665,68 @@ func _music_span(p: Pattern) -> Vector2i:
 	return Vector2i(clampi(lo - 2, 0, rows() - 1), clampi(hi + 3, 0, rows()))
 
 
+func _shown(it: Dictionary) -> bool:
+	return solo_lane < 0 or int(it["lane"]) == solo_lane
+
+
 func _rebuild_blocks(p: Pattern) -> void:
 	_item_count = p.items.size()
-	_hearth_index = _item_count
-	_mm.instance_count = 0
-	_mm.instance_count = _item_count + 1
+	_tag_inst.resize(_item_count)
+	var xf: Array[Transform3D] = []
+	var cols := PackedColorArray()
+	var data := PackedColorArray()
 	for i in _item_count:
 		var it: Dictionary = p.items[i]
+		var per: Array = [] # one PackedInt32Array of segments per repeat
+		if not _shown(it):
+			_tag_inst[i] = per
+			continue
 		var l := graph.item_len(it)
 		var row := row_of(it["y"])
-		var center := cell_center(it["x"], row, it["lane"], l)
-		var size := Vector3(l * B - 0.03, B - 0.03, BLOCK_DEPTH)
-		_mm.set_instance_transform(i, Transform3D(Basis.from_scale(size), center))
+		var col := Color.WHITE
+		var cd: Color
 		if it["t"] == "p":
 			var c := graph.pattern(it["ref"])
 			var tier := clampi(graph.depth_of(it["ref"]), 0, 4)
-			_mm.set_instance_color(i, c.color if c else Color.WHITE)
-			_mm.set_instance_custom_data(i, Color(PixelTextures.ORE_LAYER, 0.0, tier / 4.0, 1.0))
+			col = c.color if c else Color.WHITE
+			cd = Color(PixelTextures.ORE_LAYER, 0.0, tier / 4.0, 1.0)
 		else:
 			var role := 1
 			if not p.is_drum():
 				role = Scale.degree_role(it["y"], graph.root, graph.mode)
-			_mm.set_instance_color(i, Color.WHITE)
-			_mm.set_instance_custom_data(i, Color(it["m"], 0.0, role / 4.0, it["v"] / 127.0))
-	# The hearthstone marks the frame's root note, west of step 0.
-	var hz := -(lane_count() - 1) * LANE * 0.5
-	var hs := Vector3(B * 1.6, B * 1.6, B * 1.6)
-	_mm.set_instance_transform(_hearth_index, Transform3D(Basis.from_scale(hs), Vector3(-1.4 * B - 0.5, (home_row() + 0.5) * B, hz)))
-	_mm.set_instance_color(_hearth_index, Color.WHITE)
-	_mm.set_instance_custom_data(_hearth_index, Color(PixelTextures.HEARTH_LAYER, 0.0, 0.0, 1.0))
+			cd = Color(it["m"], 0.0, role / 4.0, it["v"] / 127.0)
+		var r := lane_r(it["lane"])
+		var gap := 0.015 / step_arc(r)
+		var y := (row + 0.5) * B
+		for c in reps():
+			var idx := PackedInt32Array()
+			var x0 := int(it["x"]) + c * p.length
+			# Curved segments about SEG meters long (a step each when steps are
+			# big), so long notes and ore follow the circle.
+			var n := clampi(ceili(l * step_arc(r) / SEG), 1, l)
+			var seg := float(l) / n
+			for k in n:
+				var a := x0 + k * seg + (gap if k == 0 else -0.004)
+				var b := x0 + (k + 1) * seg - (gap if k == n - 1 else -0.004)
+				idx.append(xf.size())
+				xf.append(arc_box(a, b - a, y, r, B - 0.03, BLOCK_DEPTH))
+				cols.append(col)
+				data.append(cd)
+			per.append(idx)
+		_tag_inst[i] = per
+	# The hearthstone burns at the center of the Ring, on the dais.
+	_hearth_index = xf.size()
+	var hs := B * 1.6
+	var show_hearth := solo_lane < 0
+	xf.append(Transform3D(Basis.from_scale(Vector3.ONE * (hs if show_hearth else 0.0001)), Vector3(0, floor_y() + hs * 0.5, 0)))
+	cols.append(Color.WHITE)
+	data.append(Color(PixelTextures.HEARTH_LAYER, 0.0, 0.0, 1.0))
+	_mm.instance_count = 0
+	_mm.instance_count = xf.size()
+	for i in xf.size():
+		_mm.set_instance_transform(i, xf[i])
+		_mm.set_instance_color(i, cols[i])
+		_mm.set_instance_custom_data(i, data[i])
 
 
 func _child_events(ref: String) -> Array:
@@ -528,11 +738,11 @@ func _child_events(ref: String) -> Array:
 	return _vein_cache[ref]
 
 
-## Ore shows the shape of the music inside it as glowing veins on its face.
+## Ore shows the shape of the music inside it as glowing veins on its faces.
 func _rebuild_veins(p: Pattern) -> void:
 	var list: Array = []
 	for it in p.items:
-		if it["t"] != "p":
+		if it["t"] != "p" or not _shown(it):
 			continue
 		var c := graph.pattern(it["ref"])
 		if c == null:
@@ -547,8 +757,10 @@ func _rebuild_veins(p: Pattern) -> void:
 			hi = maxi(hi, e["p"])
 		var span := maxf(1.0, hi - lo)
 		var l := graph.item_len(it)
-		var w := l * B - 0.08
-		var x0: float = it["x"] * B + 0.04
+		var r := lane_r(it["lane"])
+		var arc := step_arc(r)
+		var x0: float = it["x"] + 0.04 / arc
+		var w := l - 0.08 / arc
 		var y0: float = row_of(it["y"]) * B + 0.07
 		var hgt := B - 0.14
 		var col: Color = c.color.lightened(0.35)
@@ -562,12 +774,12 @@ func _rebuild_veins(p: Pattern) -> void:
 			var py: float = (e["p"] - lo) / span
 			if it.get("inv", false):
 				py = 1.0 - py
-			var cx := x0 + (s + el * 0.5) * w
-			var cy := y0 + py * hgt
-			var vw := maxf(el * w - 0.015, 0.02)
-			for face in [1.0, -1.0]:
-				var z: float = -it["lane"] * LANE + face * (BLOCK_DEPTH * 0.5 + 0.004)
-				list.append([Transform3D(Basis.from_scale(Vector3(vw, 0.025, 0.004)), Vector3(cx, cy, z)), col])
+			var vw := maxf(el * w - 0.015 / arc, 0.02 / arc)
+			for rc in reps():
+				var cx := x0 + rc * p.length + (s + el * 0.5) * w
+				for face in [1.0, -1.0]:
+					var rf: float = r - face * (BLOCK_DEPTH * 0.5 + 0.004)
+					list.append([arc_box(cx - vw * 0.5, vw, y0 + py * hgt, rf, 0.025, 0.004), col])
 	_veins.instance_count = 0
 	_veins.instance_count = list.size()
 	for i in list.size():
@@ -580,32 +792,43 @@ func _rebuild_veins(p: Pattern) -> void:
 func _rebuild_echoes(p: Pattern) -> void:
 	var list: Array = []
 	_echo_index.clear()
+	var kit_notes: Array = Materials.KIT.map(func(k): return k["note"])
 	for e in events:
 		var tag: int = e["tag"]
 		if tag < 0 or tag >= p.items.size():
 			continue
 		var it: Dictionary = p.items[tag]
-		if it["t"] != "p":
+		if it["t"] != "p" or not _shown(it):
 			continue
 		var row := 0
 		if p.is_drum():
-			row = row_of(it["y"]) + 1 + Materials.KIT.map(func(k): return k["note"]).find(int(e["p"]))
+			row = row_of(it["y"]) + 1 + kit_notes.find(int(e["p"]))
 		elif e["drum"]:
 			continue # a kit hit isn't a pitch; the ore's veins show the rhythm
 		else:
 			row = row_of(e["p"])
 		if row < 0 or row >= rows():
 			continue
-		if row == row_of(it["y"]) and not e["drum"]:
-			pass # sits inside the ore block itself; still draw a sliver
 		var c := graph.pattern(it["ref"])
 		var col: Color = Materials.INFO[clampi(e["m"], 0, Materials.COUNT - 1)]["glow"]
 		if c:
 			col = col.lerp(c.color, 0.55)
-		var center := cell_center(e["s"], row, it["lane"], e["l"])
-		var size := Vector3(maxf(e["l"] * B - 0.06, 0.08), B * 0.42, 0.16)
-		_echo_index["%d|%d|%d" % [tag, int(round(e["s"] * 8.0)), int(e["p"])]] = list.size()
-		list.append([Transform3D(Basis.from_scale(size), center), col])
+		var r := lane_r(it["lane"])
+		var inset := 0.03 / step_arc(r)
+		var el: float = e["l"]
+		var n := clampi(ceili(el * step_arc(r) / SEG), 1, maxi(1, ceili(el)))
+		var seg := el / n
+		var per: Array = []
+		for rc in reps():
+			var idx := PackedInt32Array()
+			var s0: float = e["s"] + rc * p.length
+			for k in n:
+				var a: float = s0 + k * seg + (inset if k == 0 else 0.0)
+				var b: float = s0 + (k + 1) * seg - (inset if k == n - 1 else 0.0)
+				idx.append(list.size())
+				list.append([arc_box(a, maxf(b - a, 0.05), (row + 0.5) * B, r, B * 0.42, 0.16), col])
+			per.append(idx)
+		_echo_index["%d|%d|%d" % [tag, int(round(e["s"] * 8.0)), int(e["p"])]] = per
 	_echoes.instance_count = 0
 	_echoes.instance_count = list.size()
 	for i in list.size():
@@ -617,8 +840,16 @@ func _rebuild_echoes(p: Pattern) -> void:
 func _rebuild_labels(p: Pattern) -> void:
 	for c in _labels.get_children():
 		c.queue_free()
+	# A whole imported song is hundreds of ore: names would be a fog of text.
+	# The HUD still names whatever you aim at.
+	var ore := 0
 	for it in p.items:
-		if it["t"] != "p":
+		if it["t"] == "p":
+			ore += 1
+	for it in p.items:
+		if ore > 48:
+			break
+		if it["t"] != "p" or not _shown(it):
 			continue
 		var c := graph.pattern(it["ref"])
 		if c == null:
@@ -629,17 +860,18 @@ func _rebuild_labels(p: Pattern) -> void:
 			marks += " ◂"
 		if it.get("inv", false):
 			marks += " ⇅"
-		var lbl := _label("%s%s" % [c.name, marks], 40)
-		lbl.modulate = c.color.lightened(0.5)
-		lbl.position = Vector3(it["x"] * B + 0.05, (row_of(it["y"]) + 1) * B + 0.12 + it["lane"] * 0.16, -it["lane"] * LANE)
-		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-		lbl.visibility_range_end = 45.0
-		lbl.set_meta("tier", ORE_TIER_NAMES[tier])
-		_labels.add_child(lbl)
+		for rc in reps():
+			var lbl := _label("%s%s" % [c.name, marks], 40)
+			lbl.modulate = c.color.lightened(0.5)
+			lbl.position = point(float(it["x"]) + rc * p.length + 0.15, (row_of(it["y"]) + 1) * B + 0.12 + it["lane"] * 0.16, lane_r(it["lane"]) - 0.3)
+			lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+			lbl.visibility_range_end = 45.0
+			lbl.set_meta("tier", ORE_TIER_NAMES[tier])
+			_labels.add_child(lbl)
 	if p.is_drum():
 		for r in Materials.KIT.size():
 			var k := _label(Materials.KIT[r]["name"], 32)
-			k.position = Vector3(-0.15, (r + 0.5) * B, 0.3)
+			k.position = point(-0.2, (r + 0.5) * B, lane_r(0) - 0.4)
 			k.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 			k.modulate = Color(1, 1, 1, 0.8)
 			_labels.add_child(k)
@@ -658,104 +890,127 @@ func _label(text: String, size: int) -> Label3D:
 	return l
 
 
-## Posts and beams at the bar lines, a rail with beat studs, lane banners.
+func _stone_material() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = ImageTexture.create_from_image(PixelTextures.layer(Materials.STONE))
+	m.albedo_color = Color(0.95, 0.93, 0.9)
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
+	m.uv1_triplanar = true
+	m.uv1_world_triplanar = true
+	m.uv1_scale = Vector3(0.8, 0.8, 0.8)
+	m.roughness = 1.0
+	return m
+
+
+## A henge: a standing stone at every bar line, lintels round the top, the
+## north gate where the loop begins, and a clock face of beat studs and bar
+## numbers round the rim of the dais.
 func _rebuild_structure(p: Pattern) -> void:
 	if _structure:
 		_structure.queue_free()
 	_structure = Node3D.new()
-	_structure.name = "Structure"
+	_structure.name = "Henge"
+	_structure.visible = solo_lane < 0
 	add_child(_structure)
 	_banners.clear()
 	var lanes := lane_count()
-	var L := p.length * B
+	var L := p.length
+	var RS := ring_steps()
 	var H := height()
-	var back := -(lanes - 1) * LANE - 0.65
-	var front := 0.65
-
+	var stone := _stone_material()
+	var plank := StandardMaterial3D.new()
+	plank.albedo_texture = PixelTextures.planks()
+	plank.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
+	plank.uv1_triplanar = true
+	plank.uv1_world_triplanar = true
+	plank.uv1_scale = Vector3(1.0, 1.0, 1.0)
+	plank.roughness = 0.9
 	var bark := StandardMaterial3D.new()
 	bark.albedo_texture = PixelTextures.bark()
 	bark.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
 	bark.uv1_scale = Vector3(1, 6, 1)
 	bark.roughness = 0.95
-	var plank := StandardMaterial3D.new()
-	plank.albedo_texture = PixelTextures.planks()
-	plank.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
-	plank.uv1_triplanar = true
-	plank.uv1_scale = Vector3(1.5, 1.5, 1.5)
-	plank.roughness = 0.9
 
-	var top := _music_span(p).y * B + 0.5
-	var post := CylinderMesh.new()
-	post.top_radius = 0.2
-	post.bottom_radius = 0.26
-	post.radial_segments = 6
-	post.rings = 1
-	post.height = top + 0.4
-	post.material = bark
-	var bars := int(ceil(p.length / 16.0))
-	for b in bars + 1:
-		var x := minf(b * 16 * B, L)
+	# The stones stand from below the lowest music to a little over your head,
+	# so from the dais they read as a henge, with the lintels just above you.
+	var top := floor_y() + 4.2
+	var bottom := minf(_music_span(p).x * B, floor_y()) - 0.8
+	var ro := outer_r() + 0.9
+	var unit := BoxMesh.new()
+	unit.material = stone
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	# A stone every bar, or every few bars when bars are narrow (a long song
+	# on one ring), so stones stay a few meters apart.
+	var stride := 16 * maxi(1, ceili(5.0 / (16.0 * step_arc(ro))))
+	var bars := int(ceil(RS / float(stride)))
+	var gate_half := 1.0 / ro # radians either side of north for the gate
+	for b in bars:
+		var w := rng.randf_range(1.0, 1.35)
+		var h := top - bottom + rng.randf_range(-0.15, 0.25)
+		var ths := [angle(b * stride)]
+		if b == 0:
+			ths = [-gate_half, gate_half] # the gate: two stones you pass between
+		for th in ths:
+			var mi := MeshInstance3D.new()
+			mi.mesh = unit
+			mi.transform = Transform3D(basis_at(th) * Basis(Vector3.UP, rng.randf_range(-0.12, 0.12)) * Basis.from_scale(Vector3(w, h, 0.8)), radial(th) * ro + Vector3(0, bottom + h * 0.5, 0))
+			_structure.add_child(mi)
+	# Lintels: one plank per beat, so the crown reads as a circle.
+	var lunit := BoxMesh.new()
+	lunit.material = plank
+	var lint := maxi(4, 4 * ceili(1.5 / (4.0 * step_arc(ro))))
+	for i in int(ceil(RS / float(lint))):
 		var mi := MeshInstance3D.new()
-		mi.mesh = post
-		mi.position = Vector3(x, top * 0.5 - 0.2, back)
-		mi.rotation.y = b * 0.7
+		mi.mesh = lunit
+		mi.transform = arc_box(i * lint, float(lint), top + 0.12, ro, 0.3, 0.7)
 		_structure.add_child(mi)
-	var beam := BoxMesh.new()
-	beam.size = Vector3(L + 0.6, 0.22, 0.26)
-	beam.material = plank
-	for y in [top, -0.2]:
-		var mi := MeshInstance3D.new()
-		mi.mesh = beam
-		mi.position = Vector3(L * 0.5, y, back)
-		_structure.add_child(mi)
-	# Front rail with beat studs and bar numbers
-	var rail := BoxMesh.new()
-	rail.size = Vector3(L + 0.6, 0.14, 0.2)
-	rail.material = plank
-	var rmi := MeshInstance3D.new()
-	rmi.mesh = rail
-	rmi.position = Vector3(L * 0.5, -0.12, front)
-	_structure.add_child(rmi)
+
+	# Clock face on the dais rim: a stud per beat, bar numbers.
 	var stud := BoxMesh.new()
-	stud.size = Vector3(0.08, 0.06, 0.08)
+	stud.size = Vector3(0.07, 0.05, 0.07)
 	var studm := StandardMaterial3D.new()
 	studm.albedo_color = Color("d8c9a3")
 	studm.emission_enabled = true
 	studm.emission = Color("ffd38a")
-	studm.emission_energy_multiplier = 0.4
+	studm.emission_energy_multiplier = 0.5
 	stud.material = studm
-	for s in range(0, p.length + 1, 4):
+	var fy := floor_y()
+	# At most 64 studs and 16 numbers round the dais, however long the loop.
+	var every := 4 * maxi(1, ceili(RS / 4.0 / 64.0))
+	var label_every := 16 * maxi(1, ceili(RS / 16.0 / 16.0))
+	for s in range(0, RS, every):
 		var mi := MeshInstance3D.new()
 		mi.mesh = stud
-		mi.position = Vector3(s * B, -0.02, front)
-		mi.scale = Vector3.ONE * (2.0 if s % 16 == 0 else 1.0)
+		mi.position = point(s, fy + 0.03, DAIS - 0.18)
+		mi.scale = Vector3.ONE * (3.0 if s % L == 0 else (2.2 if s % 16 == 0 else 1.0))
 		_structure.add_child(mi)
-		if s % 16 == 0 and s < p.length:
-			var lbl := _label(str(s / 16 + 1), 44)
-			lbl.position = Vector3(s * B + 0.12, 0.2, front)
-			lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-			lbl.modulate = Color(1, 0.95, 0.85, 0.85)
+		if s % label_every == 0:
+			var lbl := _label(str((s % L) / 16 + 1), 30)
+			lbl.position = point(s + 0.5, fy + 0.18, DAIS - 0.5)
+			lbl.modulate = Color(1, 0.95, 0.85, 0.9)
 			_structure.add_child(lbl)
 
-	# Lane banners at the west end
+	# Lane banners at the gate, one on each lane's ring, so you can see where
+	# the loop begins and which ring is which.
 	var pole := CylinderMesh.new()
-	pole.top_radius = 0.04
+	pole.top_radius = 0.035
 	pole.bottom_radius = 0.05
-	pole.height = 2.6
+	pole.height = fy + 3.0
 	pole.radial_segments = 5
 	pole.material = bark
-	var hy := (home_row() + 0.5) * B
 	_banner_glow.resize(lanes)
 	_banner_glow.fill(0.0)
 	for lane in lanes:
-		var z := lane_z(lane)
+		var r := lane_r(lane)
+		var th := -0.85 / r # just west of north, beside the bridge
 		var pm := MeshInstance3D.new()
 		pm.mesh = pole
-		pm.position = Vector3(-2.6, hy + 0.3, z)
+		pm.position = radial(th) * r + Vector3(0, (fy + 3.0) * 0.5 - 0.8, 0)
 		_structure.add_child(pm)
 		var cloth := QuadMesh.new()
-		cloth.size = Vector2(0.9, 0.55)
-		cloth.subdivide_width = 8
+		cloth.size = Vector2(0.55, 0.45)
+		cloth.subdivide_width = 6
 		cloth.subdivide_depth = 2
 		var bm := ShaderMaterial.new()
 		bm.shader = _banner_shader
@@ -763,20 +1018,69 @@ func _rebuild_structure(p: Pattern) -> void:
 		var cm := MeshInstance3D.new()
 		cm.mesh = cloth
 		cm.material_override = bm
-		cm.position = Vector3(-2.6 + 0.47, hy + 1.2, z)
-		cm.rotation.y = PI * 0.5
-		cm.rotation.y = 0.0
+		# Hangs westward off the pole, facing the center.
+		cm.transform = Transform3D(basis_at(th), radial(th) * r + Vector3(0, fy + 1.9, 0) - basis_at(th).x * 0.3)
 		_structure.add_child(cm)
 		_banners.append(bm)
 
-	# Tide sizing
-	var depth := lanes * LANE + 0.6
+	# Tide sizing: spans every lane, inner sheet to outer sheet.
+	var depth := (lanes - 1) * LANE + 1.2
 	var tb: BoxMesh = _tide.mesh
-	tb.size = Vector3(2.2, H + 1.0, depth)
+	tb.size = Vector3(TIDE_W, H + 1.0, depth)
 	_tide_mat.set_shader_parameter("size", tb.size)
 	var dm: ParticleProcessMaterial = _tide_dust.process_material
 	dm.emission_box_extents = Vector3(0.4, H * 0.5, depth * 0.5)
-	_tide_dust.visibility_aabb = AABB(Vector3(-4, -H, -depth), Vector3(8, H * 3, depth * 2))
+	_tide_dust.visibility_aabb = AABB(Vector3(-ro, -H, -ro), Vector3(ro * 2.0, H * 3.0, ro * 2.0))
+
+
+## The dais you stand on: a stone drum from the floor of the Ring up to the
+## home row, the hearth at its center.
+func _rebuild_dais() -> void:
+	if _dais:
+		_dais.queue_free()
+	_dais = Node3D.new()
+	_dais.name = "Dais"
+	add_child(_dais)
+	var top := floor_y()
+	var base := -0.8
+	var col := CylinderMesh.new()
+	col.top_radius = DAIS
+	col.bottom_radius = DAIS * 0.62
+	col.height = top - base
+	col.radial_segments = 14
+	col.rings = 2
+	col.material = _stone_material()
+	var mi := MeshInstance3D.new()
+	mi.mesh = col
+	mi.position.y = (top + base) * 0.5
+	_dais.add_child(mi)
+	var cap := CylinderMesh.new()
+	cap.top_radius = DAIS + 0.08
+	cap.bottom_radius = DAIS + 0.08
+	cap.height = 0.14
+	cap.radial_segments = 28
+	var capm := StandardMaterial3D.new()
+	capm.albedo_texture = ImageTexture.create_from_image(PixelTextures.layer(Materials.STONE))
+	capm.albedo_color = Color(0.72, 0.68, 0.62)
+	capm.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
+	capm.uv1_triplanar = true
+	capm.uv1_scale = Vector3(1.4, 1.4, 1.4)
+	capm.roughness = 1.0
+	cap.material = capm
+	var cmi := MeshInstance3D.new()
+	cmi.mesh = cap
+	cmi.position.y = top - 0.07
+	_dais.add_child(cmi)
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var shape := CylinderShape3D.new()
+	shape.radius = DAIS + 0.08
+	shape.height = top - base
+	cs.shape = shape
+	cs.position.y = (top + base) * 0.5
+	body.add_child(cs)
+	_dais.add_child(body)
+	_dais.visible = solo_lane < 0
 
 
 func _update_grid() -> void:
@@ -785,8 +1089,6 @@ func _update_grid() -> void:
 		return
 	var L := p.length
 	var R := rows()
-	var q: QuadMesh = _grid.mesh
-	q.size = Vector2(L * B, R * B)
 	_grid_mat.set_shader_parameter("cells", Vector2(L, R))
 	_grid_mat.set_shader_parameter("home_row", float(home_row()))
 	_grid_mat.set_shader_parameter("drum", 1.0 if p.is_drum() else 0.0)
@@ -797,10 +1099,33 @@ func _update_grid() -> void:
 	_grid_mat.set_shader_parameter("row_mask", ImageTexture.create_from_image(img))
 
 
+## A cylinder of grid just behind a lane: u runs sunwise in steps, v up in rows.
+func _grid_mesh(lane: int) -> ArrayMesh:
+	var L := length_steps()
+	var seg := clampi(L * 2, 48, 256)
+	var r := lane_r(lane) + BLOCK_DEPTH * 0.5 + 0.08
+	var h := height()
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in seg:
+		var u0 := float(i) / seg
+		var u1 := float(i + 1) / seg
+		var p0 := radial(u0 * TAU) * r
+		var p1 := radial(u1 * TAU) * r
+		var q := [[p0, Vector2(u0, 0)], [p1, Vector2(u1, 0)], [p1 + Vector3(0, h, 0), Vector2(u1, 1)], [p0 + Vector3(0, h, 0), Vector2(u0, 1)]]
+		for k in [0, 1, 2, 0, 2, 3]:
+			st.set_uv(q[k][1] * Vector2(reps(), 1))
+			st.add_vertex(q[k][0])
+	return st.commit()
+
+
 func show_grid(lane: int, on: bool) -> void:
 	_grid.visible = on
 	if on:
-		_grid.position = Vector3(length_steps() * B * 0.5, height() * 0.5, lane_z(lane) - 0.3)
+		var key := "%d|%d|%d|%d|%d" % [length_steps(), rows(), lane, lane_count(), reps()]
+		if key != _grid_key:
+			_grid_key = key
+			_grid.mesh = _grid_mesh(lane)
 
 
 # ---------------------------------------------------------------------------
@@ -808,9 +1133,18 @@ func show_grid(lane: int, on: bool) -> void:
 
 func show_ghost(x: int, row: int, lane: int, len := 1, color := Color(1, 0.95, 0.8)) -> void:
 	_ghost.visible = true
-	_ghost.position = cell_center(x, row, lane, len)
-	_ghost.scale = Vector3(len * B + 0.04, B + 0.04, BLOCK_DEPTH + 0.06)
-	(_ghost.material_override as ShaderMaterial).set_shader_parameter("color", color)
+	var key := "%d|%d|%d|%d|%d|%s" % [x, row, lane, len, length_steps(), color.to_html()]
+	if key == _ghost_key:
+		return
+	_ghost_key = key
+	_ghost_mat.set_shader_parameter("color", color)
+	var r := lane_r(lane)
+	var pad := 0.02 / step_arc(r)
+	var n := reps()
+	_ghost_mm.instance_count = len * n
+	for c in n:
+		for k in len:
+			_ghost_mm.set_instance_transform(c * len + k, arc_box(x + c * length_steps() + k - pad, 1.0 + pad * 2.0, (row + 0.5) * B, r, B + 0.04, BLOCK_DEPTH + 0.06))
 
 
 func hide_ghost() -> void:
@@ -826,17 +1160,21 @@ func show_selection(sel: Dictionary) -> void:
 	var r0: int = sel["r0"]
 	var r1: int = sel["r1"]
 	_selection.visible = true
-	var w := (x1 - x0 + 1) * B
 	var h := (r1 - r0 + 1) * B
-	_selection.position = Vector3(x0 * B + w * 0.5, r0 * B + h * 0.5, lane_z(sel["lane"]))
-	_selection.scale = Vector3(w + 0.06, h + 0.06, BLOCK_DEPTH + 0.1)
+	var r := lane_r(sel["lane"])
+	var w := x1 - x0 + 1
+	var n := reps()
+	_sel_mm.instance_count = w * n
+	for c in n:
+		for k in w:
+			_sel_mm.set_instance_transform(c * w + k, arc_box(x0 + c * length_steps() + k, 1.0, r0 * B + h * 0.5, r, h + 0.06, BLOCK_DEPTH + 0.1))
 
 
 # ---------------------------------------------------------------------------
-# Frame update: the Tide, note-on light, rings
+# Frame update: the Tide, note-on light, ripples
 
 func _process(delta: float) -> void:
-	Loom.tick(delta)
+	Ring.tick(delta)
 	var p := pattern()
 	if p == null:
 		return
@@ -861,30 +1199,38 @@ func _process(delta: float) -> void:
 				keep.append(h)
 		_pending = keep
 
-	# Tide
+	# The Tide sweeps sunwise round the wall; the hand on the dais points at it.
 	var playing := abs_ph >= 0.0
 	_tide_level = move_toward(_tide_level, 1.0 if playing else 0.0, delta * 2.0)
 	_tide.visible = _tide_level > 0.01
+	_hand.visible = _tide_level > 0.01 and solo_lane < 0
 	_tide_dust.emitting = playing
 	if playing:
-		var ph := fposmod(abs_ph, float(p.length))
+		var ph := fposmod(abs_ph, float(ring_steps()))
 		var lanes := lane_count()
-		var tb: BoxMesh = _tide.mesh
-		var x := ph * B
-		_tide.position = Vector3(x - tb.size.x * 0.5, height() * 0.5, -(lanes - 1) * LANE * 0.5)
-		_tide_light.position = Vector3(x, height() * 0.55, -(lanes - 1) * LANE * 0.5 + 1.2)
-		_tide_dust.position = Vector3(x, height() * 0.5, -(lanes - 1) * LANE * 0.5)
+		var midr := (lane_r(0) + lane_r(lanes - 1)) * 0.5
+		var tw := TIDE_W / step_arc(midr)
+		var thc := angle(ph - tw * 0.5)
+		var th := angle(ph)
+		var h := height()
+		_tide.transform = Transform3D(basis_at(thc), radial(thc) * midr + Vector3(0, h * 0.5, 0))
+		_tide_light.position = radial(th) * (lane_r(0) - 1.2) + Vector3(0, h * 0.55, 0)
+		_tide_dust.transform = Transform3D(basis_at(th), radial(th) * midr + Vector3(0, h * 0.5, 0))
+		var hand_len := DAIS - 0.55
+		_hand.transform = Transform3D(basis_at(th), radial(th) * (0.45 + hand_len * 0.5) + Vector3(0, floor_y() + 0.012, 0))
+		audio.position = radial(th) * lane_r(0) + Vector3(0, floor_y() + 1.6, 0)
 		_last_playhead = ph
 	_tide_mat.set_shader_parameter("intensity", _tide_level)
 	_tide_light.light_energy = _tide_level * 1.6
+	_hand_mat.albedo_color.a = _tide_level
 
-	# Rings
-	for i in _rings.size():
-		if _ring_life[i] >= 1.0:
+	# Ripples
+	for i in _ripples.size():
+		if _ripple_life[i] >= 1.0:
 			continue
-		_ring_life[i] = minf(1.0, _ring_life[i] + delta / 0.75)
-		var r := _rings[i]
-		var l := _ring_life[i]
+		_ripple_life[i] = minf(1.0, _ripple_life[i] + delta / 0.75)
+		var r := _ripples[i]
+		var l := _ripple_life[i]
 		r.scale = Vector3.ONE * lerpf(0.5, 2.4, 1.0 - pow(1.0 - l, 2.0))
 		r.set_instance_shader_parameter("life", l)
 		if l >= 1.0:
@@ -902,13 +1248,16 @@ func _fire(h: Dictionary, p: Pattern) -> void:
 	var it: Dictionary = p.items[tag] if tag >= 0 and tag < p.items.size() else {}
 	var vel: float = h["vel"]
 	var t := now()
-	if tag >= 0 and tag < _item_count:
-		var c := _mm.get_instance_custom_data(tag)
-		c.g = t
-		_mm.set_instance_custom_data(tag, c)
+	var copy := posmod(floori(float(h["step"]) / p.length), reps())
+	if tag >= 0 and tag < _tag_inst.size() and copy < _tag_inst[tag].size():
+		for k in _tag_inst[tag][copy]:
+			var c := _mm.get_instance_custom_data(k)
+			c.g = t
+			_mm.set_instance_custom_data(k, c)
 	var ekey := "%d|%d|%d" % [tag, int(round(fposmod(float(h["step"]), float(p.length)) * 8.0)), int(h["pitch"])]
-	if _echo_index.has(ekey):
-		_echoes.set_instance_custom_data(_echo_index[ekey], Color(t, 0.5 + vel * 0.7, 0, 0))
+	if _echo_index.has(ekey) and copy < _echo_index[ekey].size():
+		for k in _echo_index[ekey][copy]:
+			_echoes.set_instance_custom_data(k, Color(t, 0.5 + vel * 0.7, 0, 0))
 	# The hearth pulses with the root.
 	if not h["drum"] and posmod(int(h["pitch"]) - graph.root, 12) == 0:
 		var hc := _mm.get_instance_custom_data(_hearth_index)
@@ -917,8 +1266,11 @@ func _fire(h: Dictionary, p: Pattern) -> void:
 	var lane: int = it.get("lane", h["lane"])
 	if lane < _banner_glow.size():
 		_banner_glow[lane] = 1.0
-	# Ring at the note's own place: inside ore, rings rise from the ore at the
-	# pitch they actually sound.
+	if solo_lane >= 0 and lane != solo_lane:
+		note_hit.emit(h)
+		return
+	# A ripple at the note's own place: inside ore, ripples rise from the ore
+	# at the pitch they actually sound.
 	var x := fposmod(float(h["step"]), float(p.length))
 	var row := 0
 	if it.is_empty():
@@ -934,11 +1286,12 @@ func _fire(h: Dictionary, p: Pattern) -> void:
 		match Scale.degree_role(h["pitch"], graph.root, graph.mode):
 			0: col = col.lerp(Color(1.0, 0.8, 0.35), 0.5)
 			2: col = col.lerp(Color(0.5, 0.75, 1.0), 0.4)
-	var r := _rings[_ring_next]
-	_ring_next = (_ring_next + 1) % _rings.size()
-	_ring_life[_rings.find(r)] = 0.0
+	var r := _ripples[_ripple_next]
+	_ripple_life[_ripple_next] = 0.0
+	_ripple_next = (_ripple_next + 1) % _ripples.size()
 	r.visible = true
-	r.position = cell_center(x, row, lane) + Vector3(0, 0, 0.3)
-	r.set_instance_shader_parameter("ring_color", col * (0.5 + vel))
+	x += copy * p.length
+	r.position = cell_center(x, row, lane) - radial(angle(x + 0.5)) * 0.3
+	r.set_instance_shader_parameter("ripple_color", col * (0.5 + vel))
 	r.set_instance_shader_parameter("life", 0.0)
 	note_hit.emit(h)

@@ -1,11 +1,11 @@
 class_name Hud
 extends Control
 ## Heads-up display: where you are in the song, what's in your hand, what
-## you're looking at, and the Loom view's note and bar labels.
+## you're looking at, and the Ring view's note and bar labels.
 
 var builder: Builder
 var fp: FirstPersonBuild
-var loom_view: LoomView
+var ring_view: RingView
 var main: Node
 
 var _crumbs: Label
@@ -23,10 +23,10 @@ var _fps: Label
 var _font: Font
 
 
-func setup(b: Builder, f: FirstPersonBuild, lv: LoomView, m: Node) -> void:
+func setup(b: Builder, f: FirstPersonBuild, lv: RingView, m: Node) -> void:
 	builder = b
 	fp = f
-	loom_view = lv
+	ring_view = lv
 	main = m
 	builder.changed.connect(_rebuild_hotbar)
 	builder.graph.changed.connect(func(_ids): _rebuild_hotbar())
@@ -174,21 +174,25 @@ func _build_help() -> PanelContainer:
 	rt.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rt.add_theme_font_size_override("normal_font_size", 16)
 	rt.add_theme_font_size_override("bold_font_size", 17)
-	rt.text = """[b][color=#ffd38a]MIDI Craft[/color][/b]   height is pitch · east is time · materials are instruments
+	rt.text = """[b][color=#ffd38a]MIDI Craft[/color][/b]   everything turns: time runs sunwise round you · height is pitch · materials are instruments
 
-[b]Walk[/b]  WASD · Shift run · Space jump · double-tap Space to fly (Space up, Ctrl down)
-[b]Build[/b]  click to place a note, hold and sweep east to stretch it · right-click mine
-        middle-click pick · scroll or 1–9 to choose · [ ] change lane · K snap to mode · G velocity
-[b]Tide[/b]  P stop, or call it from the bar you're looking at · Shift-P jump it there · , and . tempo · - and = phrase length
-[b]Ore[/b]  Shift-drag to select · C craft into pattern ore · F step inside · Backspace step out
-        R turn it west (plays backwards) · T flip it (mirrors intervals) · Y fork a copy
-[b]Loom view[/b]  Tab: snapped 2D grid of the active lane. Click/drag to place, move, resize;
-        double-click ore to enter · WASD pan · wheel zoom · Ctrl-wheel hotbar
+You stand at the center of your song. Turn to find any moment of it; the Tide comes round to you every loop.
+
+[b]Build[/b]  click to place a note, hold and sweep sunwise (right) to stretch it · right-click mine
+        middle-click pick · scroll or 1–9 to choose · [ ] change lane (lanes are rings further out) · K snap to mode · G velocity
+[b]Tide[/b]  P stop, or call it from the bar you're looking at · Shift-P jump it there · , and . tempo · - and = loop length
+[b]Ore[/b]  Shift-drag to select · C craft into pattern ore: a small ring you can set into this one
+        F step inside it · Backspace step out · R turn it widdershins (plays backwards) · T flip it (mirrors intervals) · Y fork
+[b]Ring view[/b]  Tab: a steady grid of the active lane. Click/drag to place, move, resize;
+        double-click ore to enter · A D turn · W S rise and sink · wheel zoom · Ctrl-wheel hotbar
+[b]Walk[/b]  WASD · Shift run · Space jump · double-tap Space to fly · the bridge at the north gate leads out
 [b]Keep it[/b]  Ctrl-Z undo · Ctrl-Y redo · Ctrl-S snapshot · Ctrl-E export MIDI, stems and world
 [b]World[/b]  N skip ahead in the day · F2 screenshot · F3 fps · Esc free the mouse · F1 this help
 
 Ore placed higher or lower transposes by scale degree, so it always stays in key.
-Every copy of an ore is live: change the original and every copy changes."""
+Every copy of an ore is live: change the original and every copy changes.
+
+[color=#ffd38a]Press any key or click to close.[/color]"""
 	p.add_child(rt)
 	return p
 
@@ -199,6 +203,20 @@ func toggle_help() -> void:
 
 func show_help(on: bool) -> void:
 	_help.visible = on
+
+
+## Any key or click closes the help (the key isn't swallowed unless it's F1,
+## Esc or a click, so you can start walking straight away).
+func _input(event: InputEvent) -> void:
+	if _help == null or not _help.visible or not Player.accepts(event):
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		_help.visible = false
+		if event.physical_keycode in [KEY_F1, KEY_ESCAPE]:
+			get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton and event.pressed:
+		_help.visible = false
+		get_viewport().set_input_as_handled()
 
 
 func show_toast(text: String) -> void:
@@ -268,44 +286,44 @@ func _rebuild_hotbar() -> void:
 
 
 func _process(delta: float) -> void:
-	if builder == null or builder.loom == null:
+	if builder == null or builder.ring == null:
 		return
-	var loom := builder.loom
+	var ring := builder.ring
 	var g := builder.graph
-	var p := loom.pattern()
+	var p := ring.pattern()
 	var path: Array = main.path
 	var names := path.map(func(id): return g.pattern(id).name if g.pattern(id) else "?")
 	_crumbs.text = " › ".join(names)
 	var biome: String = Scale.BIOMES.get(g.mode, "")
 	_info.text = "%s · %s %s · %d bpm · %s\nLane %d of %d · %s%s" % [
 		biome, Scale.NOTE_NAMES[g.root], g.mode, int(g.bpm), Builder.bars_text(p.length),
-		builder.lane + 1, loom.lane_count(), "snap to mode" if builder.lock else "chromatic",
+		builder.lane + 1, ring.lane_count(), "snap to mode" if builder.lock else "chromatic",
 		" · flying" if main.player.flying else ""]
-	var ph := loom.playhead()
+	var ph := ring.playhead()
 	if ph >= 0.0:
 		_transport.text = "▶  bar %d.%d   (P to stop)" % [int(ph / 16.0) + 1, int(fmod(ph, 16.0) / 4.0) + 1]
 	else:
 		_transport.text = "■  P calls the Tide from here"
-	_crosshair.visible = not loom_view.active
+	_crosshair.visible = not ring_view.active
 	_crosshair.queue_redraw()
 	_overlay.queue_redraw()
 
 	var tgt := ""
-	var hov: Dictionary = fp.hover if not loom_view.active else {}
-	if loom_view.active and not loom_view.hover.is_empty():
-		var it := loom.item_at(loom_view.hover["x"], loom.y_of(loom_view.hover["row"]), builder.lane)
+	var hov: Dictionary = fp.hover if not ring_view.active else {}
+	if ring_view.active and not ring_view.hover.is_empty():
+		var it := ring.item_at(ring_view.hover["x"], ring.y_of(ring_view.hover["row"]), builder.lane)
 		if not it.is_empty():
 			hov = {"item": it}
-		elif not loom.is_drum():
-			tgt = Scale.note_name(loom.y_of(loom_view.hover["row"]))
+		elif not ring.is_drum():
+			tgt = Scale.note_name(ring.y_of(ring_view.hover["row"]))
 	if not hov.is_empty():
 		var it: Dictionary = hov["item"]
 		if it["t"] == "n":
-			var pitch: String = Materials.KIT[clampi(it["y"], 0, 8)]["name"] if loom.is_drum() else Scale.note_name(it["y"])
+			var pitch: String = Materials.KIT[clampi(it["y"], 0, 8)]["name"] if ring.is_drum() else Scale.note_name(it["y"])
 			tgt = "%s · %s · %s" % [pitch, Materials.INFO[it["m"]]["name"], Builder.bars_text(it["l"])]
 		else:
 			var c := g.pattern(it["ref"])
-			var tier: String = Loom.ORE_TIER_NAMES[clampi(g.depth_of(it["ref"]), 0, 4)]
+			var tier: String = Ring.ORE_TIER_NAMES[clampi(g.depth_of(it["ref"]), 0, 4)]
 			var t := "%s · %s ore" % [c.name if c else "?", tier]
 			if it.get("retro", false):
 				t += " · backwards"
@@ -318,7 +336,7 @@ func _process(delta: float) -> void:
 		_toast_t -= delta
 		_toast.modulate.a = clampf(_toast_t / 0.6, 0.0, 1.0)
 	if _fps.visible:
-		_fps.text = "%d fps · %d voices" % [Engine.get_frames_per_second(), loom.stream.get_active_voices() if loom.stream else 0]
+		_fps.text = "%d fps · %d voices" % [Engine.get_frames_per_second(), ring.stream.get_active_voices() if ring.stream else 0]
 
 
 func _draw_crosshair() -> void:
@@ -330,27 +348,27 @@ func _draw_crosshair() -> void:
 	_crosshair.draw_line(c + Vector2(0, 3), c + Vector2(0, 9), col, 2.0)
 
 
-## Loom view: note names down the left edge, bar numbers along the top.
+## Ring view: note names down the left edge, bar numbers along the top.
 func _draw_overlay() -> void:
-	if loom_view == null or not loom_view.active or builder.loom == null:
+	if ring_view == null or not ring_view.active or builder.ring == null:
 		return
-	var loom := builder.loom
+	var ring := builder.ring
 	var g := builder.graph
 	var sz := _overlay.size
 	_overlay.draw_rect(Rect2(0, 0, 64, sz.y), Color(0.05, 0.05, 0.07, 0.75))
 	_overlay.draw_rect(Rect2(0, 0, sz.x, 28), Color(0.05, 0.05, 0.07, 0.75))
-	var row_px := absf(loom_view.to_screen(Vector3(0, Loom.B, 0)).y - loom_view.to_screen(Vector3.ZERO).y)
+	var row_px := absf(ring_view.screen_y(ring_view.center.y + Ring.B) - ring_view.screen_y(ring_view.center.y))
 	var fs := clampi(int(row_px * 0.6), 9, 15)
-	for r in loom.rows():
-		var y := loom_view.to_screen(Vector3(0, (r + 0.5) * Loom.B, loom.lane_z(builder.lane))).y
+	for r in ring.rows():
+		var y := ring_view.screen_y((r + 0.5) * Ring.B)
 		if y < 28 or y > sz.y:
 			continue
 		var text := ""
 		var col := Color(0.85, 0.85, 0.85)
-		if loom.is_drum():
+		if ring.is_drum():
 			text = Materials.KIT[r]["name"]
 		else:
-			var pitch := loom.y_of(r)
+			var pitch := ring.y_of(r)
 			if row_px < 11 and not Scale.in_scale(pitch, g.root, g.mode):
 				continue
 			text = Scale.note_name(pitch)
@@ -359,17 +377,21 @@ func _draw_overlay() -> void:
 			if posmod(pitch - g.root, 12) == 0:
 				col = Color(1.0, 0.8, 0.4)
 		_overlay.draw_string(_font, Vector2(8, y + fs * 0.35), text, HORIZONTAL_ALIGNMENT_LEFT, 54, fs, col)
-	for s in range(0, loom.length_steps(), 4):
-		var x := loom_view.to_screen(Vector3(s * Loom.B, 0, loom.lane_z(builder.lane))).x
+	var last_label := -1e9
+	for s in range(0, ring.ring_steps(), 4):
+		var x := ring_view.screen_x(s)
 		if x < 64 or x > sz.x:
 			continue
 		var bar := s % 16 == 0
+		if bar and x - last_label < 70.0:
+			continue # a long song on one ring: bars too narrow to number them all
 		if bar:
-			_overlay.draw_string(_font, Vector2(x + 4, 20), "Bar %d" % (s / 16 + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 0.93, 0.8))
+			last_label = x
+			_overlay.draw_string(_font, Vector2(x + 4, 20), "Bar %d" % ((s % ring.length_steps()) / 16 + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 0.93, 0.8))
 		else:
 			_overlay.draw_line(Vector2(x, 20), Vector2(x, 28), Color(1, 1, 1, 0.3), 1.0)
-	var ph := loom.playhead()
+	var ph := ring.tide_step()
 	if ph >= 0.0:
-		var x := loom_view.to_screen(Vector3(ph * Loom.B, 0, loom.lane_z(builder.lane))).x
+		var x := ring_view.screen_x(ph)
 		_overlay.draw_colored_polygon(PackedVector2Array([Vector2(x - 7, 2), Vector2(x + 7, 2), Vector2(x, 26)]), Color(1, 0.85, 0.35))
-	_overlay.draw_string(_font, Vector2(76, sz.y - 16), "LOOM VIEW · lane %d · Tab to return · Shift-drag select, C craft" % (builder.lane + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1, 0.65))
+	_overlay.draw_string(_font, Vector2(76, sz.y - 16), "RING VIEW · lane %d · Tab to return · Shift-drag select, C craft" % (builder.lane + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 1, 1, 0.65))

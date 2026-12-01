@@ -1,7 +1,7 @@
 class_name Meadow
 extends Node3D
 ## The Meadow biome (Ionian): open, warm, rolling grass in a bowl of hills,
-## a pond, birches and pines, and the Loom ravine cut through the middle so
+## a pond, birches and pines, and the round well the home Ring stands in, so
 ## bass lives in the earth and leads in the sky.
 
 const CELL := 1.6
@@ -9,12 +9,10 @@ const GRID := 200 # cells per side
 const SIZE := CELL * GRID
 const SEED := 1179
 
-## The ravine the home Loom stands in (world space, set before build()).
-var ravine_x0 := -8.0
-var ravine_x1 := 72.0
-var ravine_z0 := -5.5
-var ravine_z1 := 2.0
-var ravine_floor := -12.6
+## The well the home Ring stands in (world space, set before build()).
+var pit_center := Vector2.ZERO
+var pit_radius := 18.0
+var pit_floor := -12.6
 var center := Vector2(32, -2)
 var pond_center := Vector2(-30, 38)
 var pond_radius := 14.0
@@ -39,13 +37,11 @@ func _init() -> void:
 	_color_noise.frequency = 0.03
 
 
-func set_ravine(x0: float, x1: float, z0: float, z1: float, floor_y: float) -> void:
-	ravine_x0 = x0
-	ravine_x1 = x1
-	ravine_z0 = z0
-	ravine_z1 = z1
-	ravine_floor = floor_y
-	center = Vector2((x0 + x1) * 0.5, (z0 + z1) * 0.5)
+func set_pit(c: Vector2, radius: float, floor_y: float) -> void:
+	pit_center = c
+	pit_radius = radius
+	pit_floor = floor_y
+	center = c
 
 
 func build() -> void:
@@ -55,7 +51,7 @@ func build() -> void:
 	_build_scatter()
 
 
-## Rebuild only the ground (when the Loom grows longer).
+## Rebuild only the ground (when the Ring grows wider).
 func rebuild_ground() -> void:
 	_build_terrain()
 
@@ -79,29 +75,20 @@ func _base_height(x: float, z: float) -> float:
 
 func height_at(x: float, z: float) -> float:
 	var h := _base_height(x, z)
-	var f := ravine_factor(x, z)
-	return lerpf(h, ravine_floor, f)
+	var f := pit_factor(x, z)
+	return lerpf(h, pit_floor, f)
 
 
-## 1 inside the ravine floor, falling to 0 at the top of its banks. The west
-## end is a long ramp so you can walk down to the bass.
-func ravine_factor(x: float, z: float) -> float:
-	var dx := 0.0
-	if x < ravine_x0:
-		dx = (ravine_x0 - x) / 22.0
-	elif x > ravine_x1:
-		dx = (x - ravine_x1) / 7.0
-	var dz := 0.0
-	if z < ravine_z0:
-		dz = (ravine_z0 - z) / 6.0
-	elif z > ravine_z1:
-		dz = (z - ravine_z1) / 6.0
-	var d := sqrt(dx * dx + dz * dz)
-	return 1.0 - smoothstep(0.0, 1.0, d)
+## 1 on the floor of the well, falling to 0 at the top of its steep banks.
+func pit_factor(x: float, z: float) -> float:
+	var d := Vector2(x, z).distance_to(pit_center)
+	if d <= pit_radius:
+		return 1.0
+	return 1.0 - smoothstep(0.0, 1.0, (d - pit_radius) / 5.0)
 
 
-func in_ravine(x: float, z: float) -> bool:
-	return ravine_factor(x, z) > 0.02
+func in_pit(x: float, z: float) -> bool:
+	return pit_factor(x, z) > 0.02
 
 
 # ---------------------------------------------------------------------------
@@ -188,7 +175,7 @@ func _build_terrain() -> void:
 
 func _face_color(p: Vector3, nrm: Vector3) -> Color:
 	var cn := _color_noise.get_noise_2d(p.x, p.z) * 0.5 + 0.5
-	var rv := ravine_factor(p.x, p.z)
+	var rv := pit_factor(p.x, p.z)
 	var grass := Color("36621c").lerp(Color("6a8a2a"), cn)
 	grass = grass.lerp(Color("a39552"), smoothstep(8.0, 26.0, p.y) * 0.6)
 	var dirt := Color("7d6848")
@@ -199,8 +186,8 @@ func _face_color(p: Vector3, nrm: Vector3) -> Color:
 	if nrm.y < 0.74:
 		col = dirt.lerp(rock, smoothstep(0.74, 0.6, nrm.y))
 	if rv > 0.05 and nrm.y < 0.85:
-		# Ravine walls show strata, one band per octave of the Loom.
-		var band := posmod(floori((p.y - ravine_floor) / 6.0), 2)
+		# The well's walls show strata, one band per octave of the Ring.
+		var band := posmod(floori((p.y - pit_floor) / 6.0), 2)
 		col = Color("6b5a48") if band == 0 else Color("4f4842")
 		col = col.lerp(Color("3d5a2a"), smoothstep(0.5, 0.85, nrm.y) * 0.6)
 	if rv > 0.9 and nrm.y >= 0.85:
@@ -284,7 +271,7 @@ func _build_grass() -> void:
 		var a := rng.randf() * TAU
 		var x := center.x + cos(a) * r * 1.3
 		var z := center.y + sin(a) * r
-		if in_ravine(x, z) or not _dry(x, z):
+		if in_pit(x, z) or not _dry(x, z):
 			continue
 		var y := height_at(x, z)
 		if not _slope_ok(x, z, 0.5):
@@ -329,7 +316,7 @@ func _build_flowers() -> void:
 			for k in 12:
 				var x := cx + rng.randf_range(-3, 3)
 				var z := cz + rng.randf_range(-3, 3)
-				if in_ravine(x, z) or not _dry(x, z) or not _slope_ok(x, z, 0.4):
+				if in_pit(x, z) or not _dry(x, z) or not _slope_ok(x, z, 0.4):
 					continue
 				var s := rng.randf_range(0.8, 1.4)
 				xf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s), Vector3(x, height_at(x, z), z)))
@@ -388,10 +375,10 @@ func _build_trees() -> void:
 				var r := rng.randf_range(42.0, 160.0) if kind == 0 else rng.randf_range(28.0, 110.0)
 				var x := center.x + cos(a) * r * 1.2
 				var z := center.y + sin(a) * r
-				# Keep the view down the Loom open.
-				if absf(z - center.y) < 20.0 and x > ravine_x0 - 30.0 and x < ravine_x1 + 30.0:
+				# Keep the sky over the Ring open.
+				if Vector2(x, z).distance_to(pit_center) < pit_radius + 14.0:
 					continue
-				if in_ravine(x, z) or not _dry(x, z) or not _slope_ok(x, z, 0.6):
+				if in_pit(x, z) or not _dry(x, z) or not _slope_ok(x, z, 0.6):
 					continue
 				var s := rng.randf_range(0.8, 1.25)
 				xf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s), Vector3(x, height_at(x, z) - 0.2, z)))
@@ -403,7 +390,9 @@ func _build_trees() -> void:
 			mmi.gi_mode = GeometryInstance3D.GI_MODE_DYNAMIC
 			_scatter.add_child(mmi)
 	# A few birches close by for framing.
-	var near := [Vector2(-10, 12), Vector2(-14, -14), Vector2(80, 10), Vector2(52, 14), Vector2(18, -18)]
+	var near: Array[Vector2] = []
+	for a in [0.4, 1.5, 2.6, 3.9, 5.1]:
+		near.append(pit_center + Vector2(cos(a), sin(a)) * (pit_radius + 9.0 + a * 1.7))
 	var mmn := MultiMesh.new()
 	mmn.transform_format = MultiMesh.TRANSFORM_3D
 	mmn.mesh = _tree_mesh(1, 1)
@@ -435,13 +424,14 @@ func _build_rocks() -> void:
 		tries += 1
 		var x := center.x + rng.randf_range(-150, 150)
 		var z := center.y + rng.randf_range(-150, 150)
-		if in_ravine(x, z) or not _dry(x, z):
+		if in_pit(x, z) or not _dry(x, z):
 			continue
 		var s := rng.randf_range(0.3, 1.6) * (2.5 if rng.randf() < 0.08 else 1.0)
 		var b := Basis(Vector3(rng.randf(), 1, rng.randf()).normalized(), rng.randf() * TAU).scaled(Vector3(s, s * rng.randf_range(0.6, 1.0), s))
 		xf.append(Transform3D(b, Vector3(x, height_at(x, z) - 0.15 * s, z)))
-	# Boulders on the ravine rim frame the Loom.
-	for p in [Vector2(-9, 4), Vector2(-7, -8), Vector2(74, 4.5), Vector2(30, 5.5), Vector2(55, -9)]:
+	# Boulders on the rim of the well frame the Ring.
+	for a in [0.7, 1.9, 2.5, 3.6, 4.4, 5.6]:
+		var p: Vector2 = pit_center + Vector2(cos(a), sin(a)) * (pit_radius + 6.5)
 		var s := rng.randf_range(1.6, 2.4)
 		xf.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s * 0.8, s)), Vector3(p.x, height_at(p.x, p.y) - 0.3, p.y)))
 	mm.instance_count = xf.size()

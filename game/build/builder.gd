@@ -11,7 +11,7 @@ const VELOCITIES := [50, 90, 120]
 const VEL_NAMES := {50: "Soft", 90: "Mid", 120: "Hard"}
 
 var graph: SongGraph
-var loom: Loom
+var ring: Ring
 var slot := 0
 var lane := 0
 var velocity := 90
@@ -27,8 +27,8 @@ func setup(g: SongGraph) -> void:
 	graph.changed.connect(func(_ids): _sanitize())
 
 
-func set_loom(l: Loom) -> void:
-	loom = l
+func set_ring(l: Ring) -> void:
+	ring = l
 	lane = clampi(lane, 0, maxi(0, l.lane_count() - 1))
 	selection = {}
 	_sanitize()
@@ -38,14 +38,20 @@ func set_loom(l: Loom) -> void:
 # ---------------------------------------------------------------------------
 # Hotbar
 
-## Materials first, then every pattern ore you've crafted.
+## Materials first, then the most recent pattern ore (an imported song can
+## hold hundreds; the hotbar keeps the newest).
+const HOTBAR_ORE := 12
+
 func hotbar() -> Array:
 	var out: Array = []
 	for m in Materials.COUNT:
 		out.append({"k": "m", "m": m})
+	var ore: Array = []
 	for p in graph.patterns.values():
 		if p.id != graph.root_id:
-			out.append({"k": "p", "ref": p.id, "ok": loom == null or not graph.contains(p.id, loom.pid)})
+			ore.append(p.id)
+	for id in ore.slice(maxi(0, ore.size() - HOTBAR_ORE)):
+		out.append({"k": "p", "ref": id, "ok": ring == null or not graph.contains(id, ring.pid)})
 	return out
 
 
@@ -58,12 +64,12 @@ func select_slot(i: int) -> void:
 	var n := hotbar().size()
 	slot = posmod(i, n)
 	var h := held()
-	if h["k"] == "m" and loom:
-		var pitch := Pattern.HOME if not loom.is_drum() else 0
-		if loom.is_drum():
-			loom.preview(h["m"], 38, 0.6, 0.2, true)
+	if h["k"] == "m" and ring:
+		var pitch := Pattern.HOME if not ring.is_drum() else 0
+		if ring.is_drum():
+			ring.preview(h["m"], 38, 0.6, 0.2, true)
 		else:
-			loom.preview(h["m"], pitch, 0.6, 0.3)
+			ring.preview(h["m"], pitch, 0.6, 0.3)
 	changed.emit()
 
 
@@ -72,21 +78,21 @@ func cycle_slot(d: int) -> void:
 
 
 func set_lane(i: int) -> void:
-	if loom == null:
+	if ring == null:
 		return
-	lane = clampi(i, 0, maxi(loom.lane_count(), loom.pattern().lanes) - 1)
+	lane = clampi(i, 0, maxi(ring.lane_count(), ring.pattern().lanes) - 1)
 	selection = {}
-	loom.show_selection(selection)
+	ring.show_selection(selection)
 	changed.emit()
 
 
 func next_lane(d: int) -> void:
-	if loom == null:
+	if ring == null:
 		return
-	var n := loom.lane_count()
+	var n := ring.lane_count()
 	# Stepping past the last lane adds a new one (up to 8).
 	if lane + d >= n and n < 8 and d > 0:
-		graph.execute({"op": "update_pattern", "pid": loom.pid, "set": {"lanes": n + 1}})
+		graph.execute({"op": "update_pattern", "pid": ring.pid, "set": {"lanes": n + 1}})
 		toast.emit("Added lane %d" % (n + 1))
 	set_lane(lane + d)
 
@@ -106,7 +112,7 @@ func _sanitize() -> void:
 	var n := hotbar().size()
 	if slot >= n:
 		slot = 0
-	if loom and selection.has("lane") and selection["lane"] >= loom.lane_count():
+	if ring and selection.has("lane") and selection["lane"] >= ring.lane_count():
 		selection = {}
 
 
@@ -114,40 +120,40 @@ func _sanitize() -> void:
 # Edits
 
 func place(x: int, row: int, ln: int) -> Dictionary:
-	if loom == null:
+	if ring == null:
 		return {}
-	var p := loom.pattern()
-	if x < 0 or row < 0 or row >= loom.rows():
+	var p := ring.pattern()
+	if x < 0 or row < 0 or row >= ring.rows():
 		return {}
 	if x >= p.length:
 		toast.emit("That's past the end of this phrase. Press = to make it longer.")
 		return {}
 	var h := held()
-	var y := loom.y_of(row)
+	var y := ring.y_of(row)
 	var item := {}
 	if h["k"] == "m":
 		if not p.is_drum() and lock:
 			y = Scale.snap(y, graph.root, graph.mode, Pattern.LO, Pattern.HI)
-		if not loom.item_at(x, y, ln).is_empty():
+		if not ring.item_at(x, y, ln).is_empty():
 			return {}
 		item = Pattern.normalize_item({"t": "n", "x": x, "y": y, "lane": ln, "l": 1, "v": velocity, "m": h["m"]})
 	else:
-		if graph.contains(h["ref"], loom.pid):
+		if graph.contains(h["ref"], ring.pid):
 			toast.emit("An ore can't go inside itself.")
 			return {}
-		if not loom.item_at(x, y, ln).is_empty():
+		if not ring.item_at(x, y, ln).is_empty():
 			return {}
 		item = Pattern.normalize_item({"t": "p", "x": x, "y": y, "lane": ln, "ref": h["ref"]})
-	graph.execute({"op": "add_item", "pid": loom.pid, "item": item})
-	loom.preview_item(item)
+	graph.execute({"op": "add_item", "pid": ring.pid, "item": item})
+	ring.preview_item(item)
 	return item
 
 
 func mine(it: Dictionary) -> void:
-	if loom == null or it.is_empty():
+	if ring == null or it.is_empty():
 		return
-	graph.execute({"op": "remove_item", "pid": loom.pid, "id": it["id"]})
-	loom.preview(Materials.STONE, 40, 0.35, 0.1)
+	graph.execute({"op": "remove_item", "pid": ring.pid, "id": it["id"]})
+	ring.preview(Materials.STONE, 40, 0.35, 0.1)
 
 
 ## Start a drag on an item: stretching a fresh note, or moving/resizing an
@@ -157,9 +163,9 @@ func begin_drag(it: Dictionary, mode: String, fresh: bool) -> void:
 
 
 func drag_to(fields: Dictionary) -> void:
-	if _drag.is_empty() or loom == null:
+	if _drag.is_empty() or ring == null:
 		return
-	var it := loom.pattern().get_item(_drag["id"])
+	var it := ring.pattern().get_item(_drag["id"])
 	if it.is_empty():
 		_drag = {}
 		return
@@ -170,20 +176,20 @@ func drag_to(fields: Dictionary) -> void:
 	if not changed_any:
 		return
 	var pitch_moved: bool = fields.has("y") and fields["y"] != it["y"]
-	graph.apply({"op": "update_item", "pid": loom.pid, "id": it["id"], "set": fields})
+	graph.apply({"op": "update_item", "pid": ring.pid, "id": it["id"], "set": fields})
 	if pitch_moved:
-		loom.preview_item(loom.pattern().get_item(_drag["id"]))
+		ring.preview_item(ring.pattern().get_item(_drag["id"]))
 
 
 func end_drag() -> void:
-	if _drag.is_empty() or loom == null:
+	if _drag.is_empty() or ring == null:
 		_drag = {}
 		return
 	var d := _drag
 	_drag = {}
 	if d["fresh"]:
 		return # the add_item command already undoes the whole gesture
-	var it := loom.pattern().get_item(d["id"])
+	var it := ring.pattern().get_item(d["id"])
 	if it.is_empty():
 		return
 	var orig: Dictionary = d["orig"]
@@ -195,8 +201,8 @@ func end_drag() -> void:
 			back[k] = orig[k]
 	if final.is_empty():
 		return
-	graph.apply({"op": "update_item", "pid": loom.pid, "id": it["id"], "set": back})
-	graph.execute({"op": "update_item", "pid": loom.pid, "id": it["id"], "set": final})
+	graph.apply({"op": "update_item", "pid": ring.pid, "id": it["id"], "set": back})
+	graph.execute({"op": "update_item", "pid": ring.pid, "id": it["id"], "set": final})
 
 
 func dragging() -> Dictionary:
@@ -225,7 +231,7 @@ func turn(it: Dictionary) -> void:
 		toast.emit("Turn works on pattern ore.")
 		return
 	var on: bool = not it.get("retro", false)
-	graph.execute({"op": "update_item", "pid": loom.pid, "id": it["id"], "set": {"retro": on}})
+	graph.execute({"op": "update_item", "pid": ring.pid, "id": it["id"], "set": {"retro": on}})
 	toast.emit("Turned to face %s: %s" % ["west" if on else "east", "plays backwards (retrograde)" if on else "plays forwards"])
 
 
@@ -235,23 +241,23 @@ func flip(it: Dictionary) -> void:
 		toast.emit("Flip works on pattern ore.")
 		return
 	var on: bool = not it.get("inv", false)
-	graph.execute({"op": "update_item", "pid": loom.pid, "id": it["id"], "set": {"inv": on}})
+	graph.execute({"op": "update_item", "pid": ring.pid, "id": it["id"], "set": {"inv": on}})
 	toast.emit("Flipped: %s" % ("intervals mirror around the ore's root (inversion)" if on else "back upright"))
 
 
 func set_selection(sel: Dictionary) -> void:
 	selection = sel
-	if loom:
-		loom.show_selection(sel)
+	if ring:
+		ring.show_selection(sel)
 	changed.emit()
 
 
 func selected_items() -> Array:
-	if selection.is_empty() or loom == null:
+	if selection.is_empty() or ring == null:
 		return []
 	var out: Array = []
-	for it in loom.pattern().items:
-		var r := loom.row_of(it["y"])
+	for it in ring.pattern().items:
+		var r := ring.row_of(it["y"])
 		if it["lane"] == selection["lane"] and it["x"] >= selection["x0"] and it["x"] <= selection["x1"] and r >= selection["r0"] and r <= selection["r1"]:
 			out.append(it)
 	return out
@@ -263,7 +269,7 @@ func break_selection() -> void:
 		return
 	var cmds: Array = []
 	for it in its:
-		cmds.append({"op": "remove_item", "pid": loom.pid, "id": it["id"]})
+		cmds.append({"op": "remove_item", "pid": ring.pid, "id": it["id"]})
 	graph.execute({"op": "batch", "cmds": cmds, "label": "break"})
 	set_selection({})
 
@@ -275,11 +281,11 @@ func craft() -> void:
 	if its.is_empty():
 		toast.emit("Select some blocks first (Shift-drag), then craft.")
 		return
-	var p := loom.pattern()
+	var p := ring.pattern()
 	var mel := not p.is_drum()
 	var x0: int = selection["x0"]
 	var x1: int = selection["x1"]
-	var ay := loom.y_of(selection["r0"])
+	var ay := ring.y_of(selection["r0"])
 	if mel:
 		while not Scale.in_scale(ay, graph.root, graph.mode) and ay < Pattern.HI:
 			ay += 1
@@ -337,13 +343,13 @@ func fork(it: Dictionary) -> void:
 	d["color"] = (Materials.ORE_COLORS[graph.patterns.size() % Materials.ORE_COLORS.size()] as Color).to_html(false)
 	graph.execute({"op": "batch", "cmds": [
 		{"op": "add_pattern", "pattern": d},
-		{"op": "update_item", "pid": loom.pid, "id": it["id"], "set": {"ref": d["id"]}},
+		{"op": "update_item", "pid": ring.pid, "id": it["id"], "set": {"ref": d["id"]}},
 	], "label": "fork"})
 	toast.emit("Forked %s. This copy is now its own idea." % src.name)
 
 
 func resize_pattern(delta_steps: int) -> void:
-	var p := loom.pattern()
+	var p := ring.pattern()
 	var n := clampi(p.length + delta_steps, 4, 1024)
 	if n == p.length:
 		return

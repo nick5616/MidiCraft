@@ -1,8 +1,8 @@
-// A ring of displaced air pushed out by each note-on.
+// A ripple of displaced air pushed out by each note-on.
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
 
-instance uniform vec4 ring_color : source_color = vec4(1.0);
+instance uniform vec4 ripple_color : source_color = vec4(1.0);
 instance uniform float life = 0.0;
 
 void vertex() {
@@ -17,5 +17,5 @@ void fragment() {
 	float ring = smoothstep(r - w, r, d) * (1.0 - smoothstep(r, r + w * 0.6, d));
 	float core = (1.0 - smoothstep(0.0, 0.5, d)) * (1.0 - life) * 0.35;
 	float a = (ring + core) * pow(1.0 - life, 1.5);
-	ALBEDO = ring_color.rgb * a * 1.6;
+	ALBEDO = ripple_color.rgb * a * 1.6;
 }

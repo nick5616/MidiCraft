@@ -3,7 +3,8 @@ class_name MidiReader
 ## test and as the base of MIDI import.
 ##
 ## Returns {ok, format, ppq, bpm, tracks:[{name, program, notes:[{tick, len,
-## pitch, vel, ch}]}], end_tick} or {ok:false, error}.
+## pitch, vel, ch}], programs: {ch: first program}}], end_tick, first_bpm}
+## or {ok:false, error}.
 
 
 static func parse(bytes: PackedByteArray) -> Dictionary:
@@ -27,7 +28,7 @@ static func parse(bytes: PackedByteArray) -> Dictionary:
 		if id != "MTrk":
 			r["pos"] = end
 			continue
-		var track := {"name": "", "program": -1, "notes": []}
+		var track := {"name": "", "program": -1, "programs": {}, "notes": []}
 		var tick := 0
 		var status := 0
 		var open := {} # (ch << 8 | pitch) -> Array of [tick, vel]
@@ -47,6 +48,8 @@ static func parse(bytes: PackedByteArray) -> Dictionary:
 					track["name"] = data.get_string_from_utf8()
 				elif type == 0x51 and mlen == 3:
 					out["bpm"] = 60000000.0 / float((data[0] << 16) | (data[1] << 8) | data[2])
+					if not out.has("first_bpm"):
+						out["first_bpm"] = out["bpm"]
 				elif type == 0x2F:
 					out["end_tick"] = maxi(out["end_tick"], tick)
 				status = 0
@@ -74,6 +77,8 @@ static func parse(bytes: PackedByteArray) -> Dictionary:
 					track["notes"].append({"tick": on[0], "len": tick - on[0], "pitch": d1, "vel": on[1], "ch": ch})
 			elif kind == 0xC0:
 				track["program"] = d1
+				if not track["programs"].has(ch):
+					track["programs"][ch] = d1
 		r["pos"] = end
 		track["notes"].sort_custom(func(a, b): return a["tick"] < b["tick"] if a["tick"] != b["tick"] else a["pitch"] < b["pitch"])
 		out["tracks"].append(track)

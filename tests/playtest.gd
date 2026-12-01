@@ -18,6 +18,7 @@ var phase := "boot"
 var timeline: Array = [] # {t, phase}
 var results: Array = [] # {phase, check, ok, detail}
 var frame_ms := {} # phase -> PackedFloat32Array
+var gpu_ms := {} # phase -> PackedFloat32Array (GPU time per frame)
 var rebuild_ms: Array = [] # {phase, ms, items}
 var av_err_ms := PackedFloat32Array()
 var edit_waits: Array = [] # {placed_t, heard_s, expected_s}
@@ -41,6 +42,9 @@ func _process(delta: float) -> void:
 			frame_ms[phase] = PackedFloat32Array()
 		var ms := (now_us - _last_us) / 1000.0
 		frame_ms[phase].append(ms)
+		if not gpu_ms.has(phase):
+			gpu_ms[phase] = PackedFloat32Array()
+		gpu_ms[phase].append(RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid()))
 		var pc := 0
 		for info in [RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_CANVAS, RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_MESH,
 				RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE, RenderingServer.RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW,
@@ -157,14 +161,14 @@ func look_to(world: Vector3, secs := 0.35) -> void:
 
 
 ## Keeps the eyes on the Tide for a while: the thing worth watching.
-func watch_tide(l: Loom, secs: float) -> void:
+func watch_tide(l: Ring, secs: float) -> void:
 	var end := t + secs
 	while t < end:
 		await get_tree().process_frame
-		var ph := l.playhead()
+		var ph := l.tide_step()
 		if ph < 0.0:
 			continue
-		var at := l.to_global(Vector3(ph * Loom.B, l.home_row() * Loom.B + 2.0, -1.0))
+		var at := l.to_global(l.point(ph + 1.0, l.floor_y() + 2.4, l.lane_r(0)))
 		var aim := _aim(at)
 		var p: Player = main.player
 		var err := Vector2(wrapf(aim.x - p._yaw, -PI, PI), aim.y - p._pitch)
@@ -212,22 +216,22 @@ func check(name: String, ok: bool, detail := "") -> void:
 
 
 func _on_changed(_ids: Array) -> void:
-	var p: Pattern = main.loom.pattern() if main.loom else null
-	rebuild_ms.append({"phase": phase, "ms": Loom.last_rebuild_usec / 1000.0, "items": p.items.size() if p else 0})
+	var p: Pattern = main.ring.pattern() if main.ring else null
+	rebuild_ms.append({"phase": phase, "ms": Ring.last_rebuild_usec / 1000.0, "items": p.items.size() if p else 0})
 
 
-func _on_hit(h: Dictionary, l: Loom) -> void:
+func _on_hit(h: Dictionary, l: Ring) -> void:
 	var ph := l._abs_playhead()
 	if ph >= 0.0:
 		av_err_ms.append((ph - float(h["step"])) * 15000.0 / main.graph.bpm)
 	var tag: int = h["tag"]
-	if _watch.has(tag) and l == main.home_loom:
+	if _watch.has(tag) and l == main.home_ring:
 		var w: Dictionary = _watch[tag]
 		_watch.erase(tag)
 		edit_waits.append({"what": w["what"], "at_t": snappedf(w["t"], 0.01), "heard_s": snappedf(t - w["t"], 0.01), "expected_s": snappedf(w["expected"], 0.01)})
 
 
-func _hook_loom(l: Loom) -> void:
+func _hook_ring(l: Ring) -> void:
 	if l and not l.note_hit.is_connected(_on_hit):
 		l.note_hit.connect(_on_hit.bind(l))
 
@@ -235,13 +239,13 @@ func _hook_loom(l: Loom) -> void:
 # ---------------------------------------------------------------------------
 # Building through the crosshair
 
-func cell_world(l: Loom, x: int, y: int, lane := 0, len := 1.0) -> Vector3:
+func cell_world(l: Ring, x: int, y: int, lane := 0, len := 1.0) -> Vector3:
 	return l.to_global(l.cell_center(x, l.row_of(y), lane, len))
 
 
 ## Aim at a cell and click (hold and sweep to stretch). Returns the placed item.
 func place_fp(x: int, y: int, lane := 0, stretch_to := -1) -> Dictionary:
-	var l: Loom = main.loom
+	var l: Ring = main.ring
 	var b: Builder = main.builder
 	await look_to(cell_world(l, x, y, lane), 0.3)
 	var fp: FirstPersonBuild = main.fp
@@ -269,18 +273,18 @@ func place_fp(x: int, y: int, lane := 0, stretch_to := -1) -> Dictionary:
 
 
 # ---------------------------------------------------------------------------
-# Loom view: the bot's cursor
+# Ring view: the bot's cursor
 
 func lv_point(c: Vector2i) -> Vector2:
-	var lv: LoomView = main.loom_view
-	var l: Loom = main.loom
+	var lv: RingView = main.ring_view
+	var l: Ring = main.ring
 	return lv.to_screen(l.cell_center(c.x, l.row_of(c.y), main.builder.lane))
 
 
 ## Press on one cell, sweep to another, release. Positions are taken from what
 ## is on screen at that moment, as a hand on a mouse would.
 func lv_drag(a: Vector2i, b: Vector2i, shift := false, secs := 0.4) -> void:
-	var lv: LoomView = main.loom_view
+	var lv: RingView = main.ring_view
 	lv.bot_mouse = lv_point(a)
 	await frames(2)
 	lv.bot_mouse = lv_point(a)
@@ -301,31 +305,98 @@ func lv_drag(a: Vector2i, b: Vector2i, shift := false, secs := 0.4) -> void:
 # ---------------------------------------------------------------------------
 # The session
 
+## A short tour of whatever song is loaded (an imported MIDI file, say):
+## listen from the dais following the Tide, look round, Ring view, step into
+## the phrase the Tide is playing, then rise above the whole ring.
+func tour(m: Node) -> void:
+	main = m
+	Input.use_accumulated_input = false
+	var home: Ring = main.home_ring
+	await frames(3)
+	begin("listen from the dais")
+	await watch_tide(home, 7.0)
+	begin("look round the song")
+	var RS := home.ring_steps()
+	for k in 6:
+		await look_to(home.to_global(home.point(fposmod(home.tide_step() + RS * (k + 1) / 6.0, RS), home.floor_y() + 2.5, home.lane_r(0))), 0.5)
+		await wait(0.25)
+	await watch_tide(home, 2.0)
+	begin("ring view")
+	await key(KEY_TAB)
+	await wait(5.0)
+	await key(KEY_TAB)
+	begin("into the phrase under the Tide")
+	var ph := home.playhead()
+	var it := {}
+	for lane in home.lane_count():
+		for x in range(int(ph) + 8, int(ph) + 72):
+			var c := home.item_at(posmod(x, home.length_steps()), Pattern.HOME, lane)
+			if not c.is_empty() and c["t"] == "p":
+				it = c
+				break
+		if not it.is_empty():
+			break
+	if not it.is_empty():
+		await look_to(home.item_world_center(it), 0.5)
+		await key(KEY_F)
+		await wait(1.0)
+		await watch_tide(main.ring, 6.0)
+		await key(KEY_BACKSPACE)
+		await wait(1.0)
+	begin("rise above it")
+	await key(KEY_SPACE)
+	await wait(0.12)
+	await key(KEY_SPACE)
+	key_down(KEY_SPACE, true)
+	await watch_tide(home, 2.5)
+	key_down(KEY_SPACE, false)
+	await watch_tide(home, 6.0)
+	_report()
+	get_tree().quit()
+
+
 func run(m: Node) -> void:
 	main = m
 	Input.use_accumulated_input = false
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	var g: SongGraph = main.graph
 	var b: Builder = main.builder
-	var home: Loom = main.home_loom
+	var home: Ring = main.home_ring
 	g.changed.connect(_on_changed)
 	b.toast.connect(func(s): toasts.append({"t": snappedf(t, 0.01), "text": s}))
-	_hook_loom(home)
+	_hook_ring(home)
 	await frames(3)
 	say("window %s, viewport %s, stretch %s" % [get_window().size, get_viewport().get_visible_rect().size, get_tree().root.get_final_transform()])
 
 	begin("arrive")
 	var cam: Camera3D = main.player.camera
-	var hearth := home.to_global(home.cell_center(-1, home.home_row(), 0))
-	check("the Loom is in view at spawn", cam.is_position_in_frustum(hearth))
+	check("the Ring is in view at spawn", cam.is_position_in_frustum(cell_world(home, 6, 64)))
 	check("the world is already playing when you arrive", home.is_playing())
+	# Standing at the center, every note is about the same distance away.
+	var eye: Vector3 = main.player.head.global_position
+	var dmin := 1e9
+	var dmax := 0.0
+	for it in home.pattern().items:
+		var dd := eye.distance_to(home.item_world_center(it))
+		dmin = minf(dmin, dd)
+		dmax = maxf(dmax, dd)
+	check("every note is within reach without walking", dmax < FirstPersonBuild.REACH, "nearest %.1f m, farthest %.1f m" % [dmin, dmax])
 	if not home.is_playing():
 		await key(KEY_P)
 	await watch_tide(home, 2.5)
 
-	begin("walk to the Loom")
-	var w := await walk_to(Vector3(6.0, 0, 7.5))
-	check("walked to the Loom", w["reached"], "%.1f s for %.1f m, slowed or blocked %.1f s" % [w["secs"], w["meters"], w["stuck_s"]])
+	begin("turn round the loop")
+	# The whole song is one turn of the head: aim at the middle of every bar.
+	var turned := 0
+	var t_turn := t
+	var L := home.length_steps()
+	for bar in range(1, L / 16 + 1):
+		var x := posmod(bar * 16 + 8, L)
+		await look_to(cell_world(home, x, 67), 0.22)
+		var fpb: FirstPersonBuild = main.fp
+		if not fpb.target.is_empty() and fpb.target["x"] == x:
+			turned += 1
+	check("turning alone reaches every bar", turned == L / 16, "%d of %d bars in %.1f s, no steps taken" % [turned, L / 16, t - t_turn])
 
 	begin("first note")
 	await key(KEY_5) # crystal
@@ -353,7 +424,7 @@ func run(m: Node) -> void:
 
 	begin("live edit")
 	await key(KEY_5)
-	var lx := int(home.playhead()) + 10
+	var lx := posmod(int(home.playhead()) + 10, home.length_steps())
 	var live := await place_fp(lx, 76)
 	if not live.is_empty():
 		var ahead := fposmod(float(lx) - home.playhead(), float(home.length_steps()))
@@ -375,10 +446,10 @@ func run(m: Node) -> void:
 	await key(KEY_Z, true)
 	check("Ctrl-Z put it back", not home.item_at(12, 69, 0).is_empty())
 
-	begin("Loom view and craft")
+	begin("Ring view and craft")
 	await key(KEY_TAB)
 	await wait(0.5)
-	check("Loom view on", main.loom_view.active)
+	check("Ring view on", main.ring_view.active)
 	await lv_drag(Vector2i(8, 74), Vector2i(23, 64), true)
 	var sel: Array = b.selected_items()
 	check("shift-drag selected the melody", sel.size() == 8, "%d selected" % sel.size())
@@ -389,7 +460,7 @@ func run(m: Node) -> void:
 	var n0 := home.pattern().items.size()
 	await lv_drag(Vector2i(28, 72), Vector2i(31, 72), false, 0.3)
 	var lvn := home.item_at(28, 72, 0)
-	check("Loom view click-drag placed a 4-step note", home.pattern().items.size() == n0 + 1 and lvn.get("l", 0) == 4, "l=%s" % lvn.get("l", "-"))
+	check("Ring view click-drag placed a 4-step note", home.pattern().items.size() == n0 + 1 and lvn.get("l", 0) == 4, "l=%s" % lvn.get("l", "-"))
 	await wait(1.0)
 	await key(KEY_TAB)
 	await wait(0.3)
@@ -419,14 +490,14 @@ func run(m: Node) -> void:
 	await key(KEY_F)
 	await wait(1.2)
 	check("stepped inside", main.path.size() == 2)
-	_hook_loom(main.pocket_loom)
-	check("the pocket Loom plays on", main.loom.is_playing())
+	_hook_ring(main.pocket_ring)
+	check("the pocket Ring plays on", main.ring.is_playing())
 	await key(KEY_6) # wool
 	await place_fp(1, 62)
-	await watch_tide(main.loom, 2.5)
+	await watch_tide(main.ring, 2.5)
 	await key(KEY_BACKSPACE)
 	await wait(1.0)
-	check("stepped back out", main.path.size() == 1 and main.loom == home)
+	check("stepped back out", main.path.size() == 1 and main.ring == home)
 
 	begin("undo run")
 	var rev := g.revision
@@ -465,10 +536,10 @@ func _time(label: String, f: Callable, n := 5) -> void:
 
 func _profile() -> void:
 	var b: Builder = main.builder
-	var home: Loom = main.home_loom
+	var home: Ring = main.home_ring
 	var g: SongGraph = main.graph
 	_time("hud hotbar rebuild", func(): main.hud._rebuild_hotbar())
-	_time("loom rebuild", func(): home.rebuild())
+	_time("ring rebuild", func(): home.rebuild())
 	_time("select_slot (all handlers)", func(): b.select_slot(0))
 	_time("place+undo (all handlers)", func():
 		b.place(60, home.home_row() + 8, 0)
@@ -510,6 +581,7 @@ func _report() -> void:
 			if v > 33.4:
 				hitches += 1
 		st["over_33ms"] = hitches
+		st["gpu_p50"] = _stats(gpu_ms.get(k, PackedFloat32Array())).get("p50", -1)
 		frames_out[k] = st
 	var rb := PackedFloat32Array()
 	for r in rebuild_ms:

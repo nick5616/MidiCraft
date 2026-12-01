@@ -1,4 +1,5 @@
-// The Tide: a slow wall of light that is the playhead.
+// The Tide: a band of light that sweeps sunwise round the Ring; it is the
+// playhead. The box spans every lane; its inner and outer sheets draw.
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
 
@@ -25,9 +26,8 @@ void fragment() {
 	}
 	float lead = pow(clamp(lp.x, 0.0, 1.0), 3.0) * 0.55 + smoothstep(0.93, 1.0, lp.x) * 0.9;
 	float vfade = smoothstep(0.0, 0.08, lp.y) * (1.0 - smoothstep(0.85, 1.0, lp.y));
-	float zfade = smoothstep(0.0, 0.2, lp.z) * (1.0 - smoothstep(0.8, 1.0, lp.z));
-	float shimmer = 0.75 + 0.25 * sin(lp.y * 40.0 - TIME * 3.0 + sin(lp.z * 9.0 + TIME));
-	float grain = 0.85 + 0.15 * hash(floor(vec2(lp.y, lp.z) * 64.0) + floor(TIME * 12.0));
-	float a = lead * vfade * shimmer * grain;
+	float shimmer = 0.75 + 0.25 * sin(lp.y * 40.0 - TIME * 3.0 + sin(lp.x * 9.0 + TIME));
+	float grain = 0.85 + 0.15 * hash(floor(vec2(lp.y, lp.x) * 64.0) + floor(TIME * 12.0));
+	float a = lead * vfade * shimmer * grain * (ln.z > 0.0 ? 1.0 : 0.55);
 	ALBEDO = color.rgb * a * intensity * 0.6;
 }

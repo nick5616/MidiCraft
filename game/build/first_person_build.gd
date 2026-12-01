@@ -31,22 +31,22 @@ func _ray() -> Array:
 
 
 func _process(delta: float) -> void:
-	var loom := builder.loom
-	if loom == null:
+	var ring := builder.ring
+	if ring == null:
 		return
 	if not enabled or not Player.pointer_locked():
-		loom.hide_ghost()
+		ring.hide_ghost()
 		return
 	var r := _ray()
-	hover = loom.pick(r[0], r[1], REACH)
-	var c := loom.ray_cell(r[0], r[1], builder.lane)
+	hover = ring.pick(r[0], r[1], REACH)
+	var c := ring.ray_cell(r[0], r[1], builder.lane)
 	target = c if not c.is_empty() and c["inside"] and c["t"] <= REACH else {}
 
 	var drag := builder.dragging()
 	if not drag.is_empty() and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not c.is_empty():
-		var it := loom.pattern().get_item(drag["id"])
+		var it := ring.pattern().get_item(drag["id"])
 		if not it.is_empty() and it["t"] == "n":
-			var max_len := loom.length_steps() - int(it["x"])
+			var max_len := ring.length_steps() - int(it["x"])
 			var l := clampi(int(c["x"]) - int(it["x"]) + 1, 1, max_len)
 			builder.drag_to({"l": l})
 	if _selecting and not c.is_empty():
@@ -56,16 +56,16 @@ func _process(delta: float) -> void:
 	var held := builder.held()
 	if not hover.is_empty() and hover["lane"] == builder.lane and drag.is_empty():
 		var it: Dictionary = hover["item"]
-		loom.show_ghost(it["x"], loom.row_of(it["y"]), it["lane"], builder.graph.item_len(it), Color(1, 1, 1))
+		ring.show_ghost(it["x"], ring.row_of(it["y"]), it["lane"], builder.graph.item_len(it), Color(1, 1, 1))
 	elif not target.is_empty() and drag.is_empty():
 		var row: int = target["row"]
-		if held["k"] == "m" and not loom.is_drum() and builder.lock:
-			row = loom.row_of(Scale.snap(loom.y_of(row), builder.graph.root, builder.graph.mode, Pattern.LO, Pattern.HI))
+		if held["k"] == "m" and not ring.is_drum() and builder.lock:
+			row = ring.row_of(Scale.snap(ring.y_of(row), builder.graph.root, builder.graph.mode, Pattern.LO, Pattern.HI))
 		var len := 1 if held["k"] == "m" else builder.graph.item_len({"t": "p", "ref": held["ref"], "ts": 1.0})
 		var col: Color = Materials.INFO[held["m"]]["glow"] if held["k"] == "m" else builder.graph.pattern(held["ref"]).color
-		loom.show_ghost(target["x"], row, builder.lane, len, col)
+		ring.show_ghost(target["x"], row, builder.lane, len, col)
 	else:
-		loom.hide_ghost()
+		ring.hide_ghost()
 
 	if _mine_held:
 		_mine_t -= delta
@@ -75,9 +75,9 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not enabled or builder.loom == null or not Player.pointer_locked() or not Player.accepts(event):
+	if not enabled or builder.ring == null or not Player.pointer_locked() or not Player.accepts(event):
 		return
-	var loom := builder.loom
+	var ring := builder.ring
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
@@ -87,13 +87,13 @@ func _unhandled_input(event: InputEvent) -> void:
 					_sel_start = target
 					_update_selection(target)
 				elif not target.is_empty():
-					var existing := loom.item_at(target["x"], loom.y_of(target["row"]), builder.lane)
+					var existing := ring.item_at(target["x"], ring.y_of(target["row"]), builder.lane)
 					if existing.is_empty():
 						var it := builder.place(target["x"], target["row"], builder.lane)
 						if not it.is_empty() and it["t"] == "n":
 							builder.begin_drag(it, "size", true)
 					else:
-						loom.preview_item(existing)
+						ring.preview_item(existing)
 			else:
 				_selecting = false
 				builder.end_drag()
@@ -131,11 +131,11 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _update_selection(c: Dictionary) -> void:
-	var loom := builder.loom
+	var ring := builder.ring
 	builder.set_selection({
 		"lane": builder.lane,
-		"x0": clampi(mini(_sel_start["x"], c["x"]), 0, loom.length_steps() - 1),
-		"x1": clampi(maxi(_sel_start["x"], c["x"]), 0, loom.length_steps() - 1),
-		"r0": clampi(mini(_sel_start["row"], c["row"]), 0, loom.rows() - 1),
-		"r1": clampi(maxi(_sel_start["row"], c["row"]), 0, loom.rows() - 1),
+		"x0": clampi(mini(_sel_start["x"], c["x"]), 0, ring.length_steps() - 1),
+		"x1": clampi(maxi(_sel_start["x"], c["x"]), 0, ring.length_steps() - 1),
+		"r0": clampi(mini(_sel_start["row"], c["row"]), 0, ring.rows() - 1),
+		"r1": clampi(maxi(_sel_start["row"], c["row"]), 0, ring.rows() - 1),
 	})

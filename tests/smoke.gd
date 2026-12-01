@@ -23,7 +23,7 @@ func run(m: Node) -> void:
 	await get_tree().process_frame
 	var g: SongGraph = main.graph
 	var b: Builder = main.builder
-	var home: Loom = main.home_loom
+	var home: Ring = main.home_ring
 	var start_json := g.to_json()
 	var root := g.root_pattern()
 	var n0 := root.items.size()
@@ -90,20 +90,20 @@ func run(m: Node) -> void:
 	# Step inside the ore and edit: every copy changes (live reference).
 	var events_before: int = home.events.size()
 	await main.enter_ore(ore["ref"])
-	check(main.loom != home and main.path.size() == 2, "stepped inside the ore")
+	check(main.ring != home and main.path.size() == 2, "stepped inside the ore")
 	b.select_slot(Materials.BRONZE)
-	var inner := b.place(1, main.loom.home_row(), 0)
+	var inner := b.place(1, main.ring.home_row(), 0)
 	check(not inner.is_empty(), "placed a note inside the ore")
-	check(home.events.size() == events_before + 2, "both copies in the home Loom got the new note (%d -> %d)" % [events_before, home.events.size()])
+	check(home.events.size() == events_before + 2, "both copies in the home Ring got the new note (%d -> %d)" % [events_before, home.events.size()])
 	await main.exit_ore()
-	check(main.loom == home and main.path.size() == 1, "stepped back out")
+	check(main.ring == home and main.path.size() == 1, "stepped back out")
 
-	# Loom view round trip.
-	main._toggle_loom_view()
+	# Ring view round trip.
+	main._toggle_ring_view()
 	await get_tree().process_frame
-	check(main.loom_view.active, "Loom view on")
-	main._toggle_loom_view()
-	check(not main.loom_view.active, "Loom view off")
+	check(main.ring_view.active, "Ring view on")
+	main._toggle_ring_view()
+	check(not main.ring_view.active, "Ring view off")
 
 	# Export.
 	var dir := OS.get_user_data_dir().path_join("smoke-export")
