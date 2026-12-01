@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://midicraftsky"]
+
+[ext_resource type="Script" path="res://game/sky/sky.gd" id="1_sky"]
+
+[node name="Sky" type="Node3D"]
+script = ExtResource("1_sky")

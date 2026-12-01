@@ -450,6 +450,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				hud.show_toast("Time of day %s" % ("held" if day.frozen else "flowing"))
 			else:
 				day.skip(0.125)
+		KEY_M:
+			# The Sky: the song as a constellation.
+			if Song.persist:
+				Song.save_now()
+			get_tree().change_scene_to_file("res://game/sky/sky.tscn")
 		KEY_F1:
 			hud.toggle_help()
 		KEY_F2:
@@ -527,6 +532,8 @@ func import_midi(file: String) -> void:
 	_spawn_home()
 	home_ring.play()
 	var msg := "%s: %d bars in %s at %d bpm, %d lanes, %d phrase ore" % [file.get_file().get_basename(), res["bars"], res["key"], int(res["bpm"]), res["lanes"], res["ore"]]
+	if res.get("skipped_bars", 0) > 0:
+		msg += " (%d silent bars left out)" % res["skipped_bars"]
 	print("imported ", msg)
 	hud.show_toast(msg)
 	if OS.get_cmdline_user_args().has("--quit-after-import"):

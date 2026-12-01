@@ -80,6 +80,31 @@ static func build(mid: Dictionary, title: String) -> Dictionary:
 			if ch != 9:
 				w[posmod(n["pitch"], 12)] += maxf(1.0, n["len"] / tps)
 	var phrases := maxi(1, ceili(end_step / float(PHRASE)))
+	# Long silences (eight bars or more) are left out, so the Tide never sweeps
+	# round empty ring for a minute. ``place`` maps a phrase to where it goes.
+	var busy := PackedByteArray()
+	busy.resize(phrases)
+	for ch in order:
+		for nn in chans[ch]["notes"]:
+			busy[clampi(int(round(nn["tick"] / tps)) / PHRASE, 0, phrases - 1)] = 1
+	var place := PackedInt32Array()
+	place.resize(phrases)
+	var kept := 0
+	var skipped := 0
+	var i0 := 0
+	while i0 < phrases:
+		var run := 0
+		while i0 + run < phrases and busy[i0 + run] == 0:
+			run += 1
+		if run >= 2:
+			for k in run:
+				place[i0 + k] = -1
+			skipped += run
+			i0 += run
+			continue
+		place[i0] = kept
+		kept += 1
+		i0 += 1
 
 	# Key: the major scale that holds the most sound, or its relative minor
 	# when that tonic weighs more.
@@ -104,7 +129,7 @@ static func build(mid: Dictionary, title: String) -> Dictionary:
 	root.id = SongGraph.uid()
 	root.name = title
 	root.kind = "melodic"
-	root.length = phrases * PHRASE
+	root.length = maxi(1, kept) * PHRASE
 	root.lanes = order.size()
 	root.color = Color("f0ece2")
 	g.patterns[root.id] = root
@@ -160,7 +185,9 @@ static func build(mid: Dictionary, title: String) -> Dictionary:
 				cache[sig] = p.id
 				pid = p.id
 				ore_total += 1
-			root_items.append(Pattern.normalize_item({"t": "p", "x": ph * PHRASE, "y": Pattern.HOME, "ref": pid, "lane": li}))
+			if place[ph] < 0:
+				continue
+			root_items.append(Pattern.normalize_item({"t": "p", "x": place[ph] * PHRASE, "y": Pattern.HOME, "ref": pid, "lane": li}))
 	root.items = root_items
-	return {"ok": true, "graph": g, "bars": phrases * PHRASE / 16, "lanes": order.size(), "ore": ore_total,
+	return {"ok": true, "graph": g, "bars": root.length / 16, "skipped_bars": skipped * PHRASE / 16, "lanes": order.size(), "ore": ore_total,
 		"placed": root_items.size(), "key": "%s %s" % [Scale.NOTE_NAMES[g.root], g.mode], "bpm": g.bpm}

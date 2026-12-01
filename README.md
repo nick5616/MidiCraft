@@ -1,6 +1,6 @@
 # MIDI Craft
 
-A Norse-tinged survival builder where every block is a note, every structure is a song, and the world plays back at you. Everything turns: a song is a ring of blocks around you, time runs sunwise, height is pitch, materials are instruments, and crafted pattern ore nests as rings within rings and transposes by scale degree.
+A Norse-tinged builder and sky of songs where every block is a note, every structure is a song, and the world plays back at you. Everything turns: a song is a ring of blocks around you, time runs sunwise, height is pitch, materials are instruments, and crafted pattern ore nests as rings within rings and transposes by scale degree.
 
 You stand on a dais at the center of your song. Any moment of it is one turn of the head away and every note is the same distance from you, so you compose by turning, never by walking or flying along a wall. The Tide sweeps round the ring and comes back to you every loop. (The spec's *Everything turns* section has the reasoning.)
 
@@ -27,7 +27,19 @@ godot --path .
 
 Without the compiled engine the game still opens, but it's silent and the HUD says so.
 
-## Playing
+## The Sky (where the game opens)
+
+Music is a graph as much as a cycle. The Sky shows the song as a constellation you fly through: every note is a star, and lines of light are the relations between notes. A star flares when its note sounds and light runs along each line as the music moves from one end to the other. The idea comes from the constellation in me-timelines: a dark sky, several views of the same stars, and line layers you switch on and off. There's no ground, gravity or survival; you fly.
+
+| | |
+|---|---|
+| Views | **1** Phrase spiral (a turn per four bars, so repeats line up on spokes) · **2** Bar helix (a turn per bar, the same beat stacks in a column) · **3** Pitch spiral (circle of fifths around, octaves up) · **4** Night sky (the song once around the horizon, you at the center) · **5** Islands of voices · **6** Timeline. Stars glide between views in the order they play. |
+| Lines | **Z** melody threads · **X** chords · **C** echoes (a note to its return in a later phrase) · **V** same note (the next time that pitch sounds in any voice) |
+| Look | **B** color by voice, pitch (circle of fifths) or time · **N** draw the song as it plays · **K** drums on/off · **H** hide the key list |
+| Fly | Mouse to look, WASD, Space/Ctrl up and down, Shift fast. **F** follows the music. **P** play/stop, `,` `.` skip four bars. |
+| Elsewhere | **M** goes to the Meadow's Ring (and back). Drop a `.mid` on the window to see and hear another song. |
+
+## The Meadow
 
 Press **F1** in game for the full list.
 
@@ -55,6 +67,7 @@ extension/            C++ GDExtension: the audio engine (timing lives on the aud
   src/song_stream.*   SongStream (AudioStream, one per Ring) and SongRenderer (offline renders, tests)
 game/song/            the song graph: patterns, commands and undo, compiler, MIDI read/write, export, autosave
 game/world/           the Meadow, the Ring (time as a circle), day and night, low-poly mesh builders, pixel textures
+game/sky/             the Sky: the song as a constellation (stars, relation lines, views)
 game/build/           what your hands do: Builder (all edits as commands), first-person building, Ring view
 game/ui/hud.gd        heads-up display and Ring view labels
 game/shaders/         blocks, echoes, the Tide, ripples, grass, foliage, terrain, water, banners
@@ -93,6 +106,12 @@ ffmpeg -i playtest.avi -c:v libx264 -crf 20 -pix_fmt yuv420p -c:a aac playtest.m
 
 The report lands in `user://playtest/report.json`. Latest real-time run on an RTX 3070 (the Ring): 32/32 checks; every note between 12.4 and 16.8 m from where you stand; all 8 bars reached by turning alone in 2.4 s; about 10 ms to recompile and redraw per edit; light within 3 ms of sound (median); a live edit heard exactly when the Tide reaches it; Shift-P plays what you're looking at in about a second; no stalls over 33 ms after startup apart from Ring view's first open.
 
+A guided flight through the Sky, recorded with sound (it plays whatever song your world holds):
+
+```sh
+godot --path . --windowed --resolution 1920x1080 --write-movie sky.avi --fixed-fps 30 -- --sky-tour
+```
+
 Scripted captures for the screenshot test and benchmarks (never touch your saved world):
 
 ```sh
@@ -112,7 +131,7 @@ Measured on an RTX 3070 at 1080p: about 140 fps with the demo song, and about 13
 | M2 Henges and listening | Not started. |
 | M3 The biome road | Not started. Mode, palette and biome tables are in place (`game/song/scale.gd`). |
 | M4 Inspiration engines | Partly: the ore transforms are in the compiler and tested (retrograde, inversion, time scale, mode dye); turn and flip are in the game. Plinths and dyes have no in-world objects yet. No engines yet. |
-| M5 Survival and noise | Not started. |
+| M5 Survival and noise | Dropped: survival doesn't fit the vision. |
 | M6 Single-player 1.0 | Partly: versioned snapshots, MIDI keyboard input, and MIDI import (drop a file on the window). Live MIDI out not started. |
 
 Known rough edges: ore isn't yet drawn as small turning wheels; the Tide and ore still want an art pass; every edit recompiles the whole open pattern (fine at demo scale, slow with many thousands of blocks); per-Ring tempo phase-locked to the world clock isn't implemented (all Rings share the song tempo).
